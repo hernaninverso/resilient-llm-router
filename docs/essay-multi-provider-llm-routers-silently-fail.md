@@ -65,7 +65,13 @@ never fires for those.
 **OmniRoute** (`diegosouzapw/OmniRoute`). A textbook circuit breaker
 FSM in `circuitBreaker.ts`: `failureThreshold` (count) and
 `resetTimeout` (single TTL). Custom `isFailure(error)` callback is
-allowed, but the default treats any exception equally.
+allowed, but the default treats any exception equally. The OmniRoute
+issue tracker has independent reports of the same failure mode —
+`#1767`, `#1768`, `#1804` by `@matteoantoci`, all closed — describing
+429-from-quota looping the way I observed and proposing fixes that
+classify failures by HTTP code and body. As of the `accountFallback.ts`
+on `main` at the time of writing, `PROVIDER_FAILURE_ERROR_CODES`
+still excluded 429.
 
 None of these is a defect of negligence. The failure mode requires
 parsing the response *body* on a status code most projects map to a

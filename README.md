@@ -109,7 +109,13 @@ the failure mode this library is designed to address:
   failures, so checking only 403 bodies misses those cases.
 - [OmniRoute](https://github.com/diegosouzapw/OmniRoute) — classic
   `failureThreshold` + `resetTimeout` circuit breaker; doesn't distinguish
-  failure modes by body.
+  failure modes by body. The OmniRoute issue tracker has independent
+  reports of the same failure mode
+  ([#1767](https://github.com/diegosouzapw/OmniRoute/issues/1767),
+  [#1768](https://github.com/diegosouzapw/OmniRoute/issues/1768),
+  [#1804](https://github.com/diegosouzapw/OmniRoute/issues/1804) by
+  @matteoantoci, all closed) describing 429-from-quota looping the
+  same way; useful external evidence that this isn't a one-off.
 
 This library focuses on one narrower design choice: persisting quota
 windows separately from short rate-limit windows. It does not compete
