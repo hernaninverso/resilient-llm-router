@@ -42,7 +42,8 @@ is working as designed.
 
 ## How current routers handle this
 
-I read the routing layers of three projects in the space:
+I read the routing layers of three projects in the space at the time
+of writing. Specific code references below; behavior may change.
 
 **LiteLLM** (`BerriAI/litellm`). The `Router` class exposes
 `cooldown_time` (single TTL) and `allowed_fails` (count). When a
@@ -56,9 +57,10 @@ in `proxy.ts` classifies failures. For HTTP 403, the body is matched
 against `/plan.*limit|quota.*exceeded|subscription|allowance/i` and, on
 a hit, returns `quota_exceeded`. For HTTP 429, the function returns
 `rate_limited` regardless of body. The cooldown for `rate_limited` is
-`RATE_LIMIT_COOLDOWN_MS = 60_000` — a hardcoded 60 seconds. Most
-free-tier providers I've worked with return 429 (not 403) when a
-long-period cap is hit, so the quota-exceeded branch never fires.
+`RATE_LIMIT_COOLDOWN_MS = 60_000` — a hardcoded 60 seconds. Several
+providers I tested while developing this library return 429 (not 403)
+for some long-period quota failures, so the quota-exceeded branch
+never fires for those.
 
 **OmniRoute** (`diegosouzapw/OmniRoute`). A textbook circuit breaker
 FSM in `circuitBreaker.ts`: `failureThreshold` (count) and

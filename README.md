@@ -55,8 +55,8 @@ await r.record_outcome(
 )
 ```
 
-The router never blocks on I/O; the default backend is in-memory dict.
-For persistence across restarts use `SqliteState`; for multi-host use
+The default in-memory backend does not perform I/O. For persistence
+across restarts use `SqliteState`; for multi-host deployments use
 `PostgresState`.
 
 > **Privacy note.** When `store_error_body=True` (the default), the
@@ -93,8 +93,9 @@ window with a 60s retry cadence.
 
 ## How this compares to other LLM routers
 
-These three projects all default to a single cooldown TTL on HTTP 429,
-which is the failure mode this library is designed to address:
+At the versions reviewed for this README, these three projects
+handled 429 cooldowns with a single TTL-style mechanism, which is
+the failure mode this library is designed to address:
 
 - [LiteLLM](https://github.com/BerriAI/litellm) — `cooldown_time` is a
   configurable single TTL applied to any deployment failure that exceeds
@@ -103,9 +104,9 @@ which is the failure mode this library is designed to address:
 - [ClawRouter](https://github.com/BlockRunAI/ClawRouter) — categorizes
   HTTP 403 with quota-keyword body as `quota_exceeded`, but every HTTP
   429 is `rate_limited` with a hardcoded 60s cooldown
-  (`RATE_LIMIT_COOLDOWN_MS`). Most free-tier providers (Groq, Cerebras,
-  OpenAI, Anthropic) return 429 — not 403 — when a long-period cap is
-  hit, so the body isn't checked there.
+  (`RATE_LIMIT_COOLDOWN_MS`). Several providers I tested while developing
+  this library return 429 — not 403 — for some long-period quota
+  failures, so checking only 403 bodies misses those cases.
 - [OmniRoute](https://github.com/diegosouzapw/OmniRoute) — classic
   `failureThreshold` + `resetTimeout` circuit breaker; doesn't distinguish
   failure modes by body.
