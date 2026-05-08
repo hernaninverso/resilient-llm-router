@@ -27,21 +27,34 @@ from .state import MemoryState, State
 DEFAULT_ERROR_STREAK_TO_OPEN = 3
 DEFAULT_OPEN_RETRY_AFTER_S = 60
 DEFAULT_QUOTA_NEAR_CAP_PCT = 0.97
+# Codex MED #4: cap rate-limit TTL so a malicious / buggy upstream can't park
+# us out for years via Retry-After. Long values almost certainly mean quota,
+# not transient rate limit; the quota path takes care of period-end TTLs.
+DEFAULT_RATE_LIMIT_TTL_CAP_S = 3600  # 1 hour
 
 # Heuristic regexes for "explicit quota exhausted" vs "rate-limited" detection
 # in error bodies. A 429 alone never marks quota exhausted — only an explicit
 # keyword does. This is the bug LiteLLM/ClawRouter/OmniRoute have.
-_QUOTA_PATTERNS = (
-    re.compile(r"quota.*exceed", re.I),
-    re.compile(r"exceed.*quota", re.I),
-    re.compile(r"insufficient.*quota", re.I),
-    re.compile(r"daily.*limit", re.I),
-    re.compile(r"monthly.*limit", re.I),
-    re.compile(r"billing.*cap", re.I),
-    re.compile(r"credit.*exhaust", re.I),
-    re.compile(r"out of credits", re.I),
-    re.compile(r"hard.?limit", re.I),
-    re.compile(r"plan.*limit", re.I),
+#
+# Codex MED #6: each pattern carries a hint about which period it implies, so
+# we can mark *only* that period exhausted instead of all of them. Falling
+# back to "daily" (the more conservative period) is safe — a daily exhausted
+# row simply expires sooner than monthly.
+_QUOTA_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"daily.*limit", re.I), "daily"),
+    (re.compile(r"daily.*quota", re.I), "daily"),
+    (re.compile(r"per.?day.*limit", re.I), "daily"),
+    (re.compile(r"monthly.*limit", re.I), "monthly"),
+    (re.compile(r"monthly.*quota", re.I), "monthly"),
+    (re.compile(r"per.?month.*limit", re.I), "monthly"),
+    (re.compile(r"quota.*exceed", re.I), "daily"),
+    (re.compile(r"exceed.*quota", re.I), "daily"),
+    (re.compile(r"insufficient.*quota", re.I), "daily"),
+    (re.compile(r"billing.*cap", re.I), "monthly"),
+    (re.compile(r"credit.*exhaust", re.I), "monthly"),
+    (re.compile(r"out of credits", re.I), "monthly"),
+    (re.compile(r"hard.?limit", re.I), "daily"),
+    (re.compile(r"plan.*limit", re.I), "monthly"),
 )
 
 
@@ -49,7 +62,22 @@ def looks_like_quota_exhausted(error_message: str | None) -> bool:
     """True if the error body explicitly indicates a long-period cap was hit."""
     if not error_message:
         return False
-    return any(pat.search(error_message) for pat in _QUOTA_PATTERNS)
+    return any(pat.search(error_message) for pat, _period in _QUOTA_PATTERNS)
+
+
+def infer_quota_period(error_message: str | None) -> str:
+    """Return 'daily' or 'monthly' inferred from the error message.
+
+    Defaults to 'daily' when ambiguous: a daily-flag is automatically
+    superseded if the user tries again next day, while a wrongly-set monthly
+    flag would block traffic for ~30 days.
+    """
+    if not error_message:
+        return "daily"
+    for pat, period in _QUOTA_PATTERNS:
+        if pat.search(error_message):
+            return period
+    return "daily"
 
 
 @dataclass
@@ -80,6 +108,11 @@ class Router:
     error_streak_to_open: int = DEFAULT_ERROR_STREAK_TO_OPEN
     open_retry_after_s: int = DEFAULT_OPEN_RETRY_AFTER_S
     quota_near_cap_pct: float = DEFAULT_QUOTA_NEAR_CAP_PCT
+    rate_limit_ttl_cap_s: int = DEFAULT_RATE_LIMIT_TTL_CAP_S
+    # Codex MED #8: privacy. When False, only status_code class is stored in
+    # last_error (e.g. "http_429" instead of full response body) so prompt
+    # fragments / partial keys never enter persistent state.
+    store_error_body: bool = True
     quota_caps: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
 
     async def guard(
@@ -124,7 +157,10 @@ class Router:
             return Decision(allow=False, reason=f"rate_limited:{dim}",
                             ttl_s=ttl, skip_kind="rate_limit")
 
-        # 3 & 4. Quota
+        # 3 & 4. Quota. Codex MED #10: factor in the estimated cost of THIS
+        # request. A request whose estimated tokens push usage over the cap
+        # is skipped before it's made — never overshoot.
+        estimated_total_tokens = (estimated_input_tokens or 0) + (estimated_output_tokens or 0)
         quotas = await self.state.get_quota_state(provider, model, credential_alias)
         for q in quotas:
             if q.get("exhausted"):
@@ -137,7 +173,13 @@ class Router:
                 )
             limit_value = q.get("limit_value", 0)
             usage = q.get("current_usage", 0)
-            if limit_value > 0 and usage / limit_value >= self.quota_near_cap_pct:
+            # Add this request's estimated cost to projected usage.
+            projected = usage
+            if q["limit_type"] == "tokens":
+                projected += estimated_total_tokens
+            elif q["limit_type"] == "requests":
+                projected += 1
+            if limit_value > 0 and projected / limit_value >= self.quota_near_cap_pct:
                 period_end = q.get("period_end")
                 ttl = int((period_end - now).total_seconds()) if period_end else None
                 return Decision(
@@ -190,16 +232,18 @@ class Router:
                 status="closed", error_streak=0, success_streak=1,
                 last_error=None, retry_at=None,
             )
-        # Bump quota counters for any seeded rows.
+        # Codex MED #5: always bump request counters on success — they're
+        # accurate even when token usage is unknown (some providers return
+        # usage=null). Token counters only bump when tokens are reported.
+        for period in ("daily", "monthly"):
+            await self.state.bump_quota_usage(
+                provider, model, period, "requests", 1, credential_alias,
+            )
         if tokens_in or tokens_out:
             total = (tokens_in or 0) + (tokens_out or 0)
             for period in ("daily", "monthly"):
                 await self.state.bump_quota_usage(
                     provider, model, period, "tokens", total, credential_alias,
-                )
-            for period in ("daily", "monthly"):
-                await self.state.bump_quota_usage(
-                    provider, model, period, "requests", 1, credential_alias,
                 )
 
     async def _on_failure(
@@ -207,12 +251,24 @@ class Router:
         *, status_code: int | None, error_message: str | None,
         retry_after_seconds: int | None,
     ) -> None:
+        # Codex MED #8: optionally redact error body before persistence.
+        # Default ON for backwards compat; users with PII-bearing prompts
+        # should set Router(store_error_body=False).
+        safe_error: str | None
+        if self.store_error_body and error_message:
+            safe_error = error_message[:200]
+        elif status_code is not None:
+            safe_error = f"http_{status_code}"
+        else:
+            safe_error = None
+
         # 401 / 403 — credentials problem; open indefinitely.
         if status_code in (401, 403):
             await self.state.upsert_circuit(
                 provider=provider, model=model, credential_alias=credential_alias,
                 status="open", error_streak=99, success_streak=0,
-                last_error=f"auth_{status_code}: {error_message or ''}"[:200],
+                last_error=(f"auth_{status_code}" if not self.store_error_body
+                            else f"auth_{status_code}: {error_message or ''}")[:200],
                 retry_at=None,
             )
             return
@@ -220,25 +276,28 @@ class Router:
         # 429 — disambiguate.
         if status_code == 429:
             if looks_like_quota_exhausted(error_message):
+                # Codex MED #6: only mark the inferred period exhausted, not all.
+                period = infer_quota_period(error_message)
                 await self.state.mark_quota_exhausted(
-                    provider, model, credential_alias,
+                    provider, model, credential_alias, period=period,
                 )
                 return
-            ttl = retry_after_seconds or 60
+            # Codex MED #4: cap rate-limit TTL. A Retry-After of 24h almost
+            # certainly means quota; we already missed the keyword detection,
+            # so cap to 1h and let the next failure re-evaluate.
+            ttl = min(retry_after_seconds or 60, self.rate_limit_ttl_cap_s)
+            ttl = max(1, ttl)
             await self.state.bump_rate_limit_block(
                 provider, model, "api_429", ttl, credential_alias,
             )
             return
 
         # 5xx / timeout / generic — atomic record_circuit_failure (Codex HIGH #2).
-        # The backend decides status under its critical section; we cannot
-        # split the read-decide-write across two awaits because concurrent
-        # failures would race and leave streak>=threshold with status=closed.
         await self.state.record_circuit_failure(
             provider=provider, model=model, credential_alias=credential_alias,
             threshold=self.error_streak_to_open,
             open_retry_after_s=self.open_retry_after_s,
-            last_error=(error_message or f"http_{status_code}")[:200],
+            last_error=safe_error,
         )
 
     async def seed_caps(self, caps: dict[str, dict[str, dict[str, int]]] | None = None) -> None:

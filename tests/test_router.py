@@ -201,6 +201,148 @@ async def test_seed_caps_from_default_toml():
 
 # --- parser unit tests ---------------------------------------------------
 
+# --- MED fix tests (Codex audit deferred → applied in Phase 1 prep) ----
+
+async def test_med4_retry_after_capped_at_1h():
+    """Codex MED #4: a malicious 24h Retry-After should be capped to 1h."""
+    r = router(rate_limit_ttl_cap_s=3600)
+    await r.record_outcome(
+        provider="groq", model="llama-3.3-70b-versatile",
+        success=False, status_code=429,
+        error_message="too many",
+        retry_after_seconds=86400,  # 24h — bogus
+    )
+    blocks = await r.state.get_rate_limit_blocks(
+        "groq", "llama-3.3-70b-versatile", "default",
+    )
+    assert blocks
+    from datetime import UTC, datetime
+    actual_ttl = (blocks[0]["blocked_until"] - datetime.now(UTC)).total_seconds()
+    assert actual_ttl <= 3600 + 1  # within cap (with rounding tolerance)
+
+
+async def test_med5_requests_increment_without_tokens():
+    """Codex MED #5: success with unknown tokens still increments request count."""
+    r = router()
+    await r.seed_caps({"groq": {"llama-3.3-70b-versatile":
+                                {"daily/requests": 100, "daily/tokens": 1_000_000}}})
+    await r.record_outcome(
+        provider="groq", model="llama-3.3-70b-versatile",
+        success=True,
+        tokens_in=0, tokens_out=0,  # provider returned no usage info
+    )
+    quotas = await r.state.get_quota_state(
+        "groq", "llama-3.3-70b-versatile", "default",
+    )
+    request_quota = next(q for q in quotas if q["limit_type"] == "requests")
+    assert request_quota["current_usage"] == 1
+
+
+async def test_med6_quota_period_inferred_monthly_only():
+    """Codex MED #6: 'monthly limit' marks ONLY monthly, not daily."""
+    r = router()
+    await r.seed_caps({"groq": {"llama-3.3-70b-versatile":
+                                {"daily/tokens": 1_000_000,
+                                 "monthly/tokens": 30_000_000}}})
+    await r.record_outcome(
+        provider="groq", model="llama-3.3-70b-versatile",
+        success=False, status_code=429,
+        error_message="You hit your monthly limit",
+    )
+    quotas = await r.state.get_quota_state(
+        "groq", "llama-3.3-70b-versatile", "default",
+    )
+    monthly = [q for q in quotas if q["period"] == "monthly"]
+    daily = [q for q in quotas if q["period"] == "daily"]
+    assert all(q["exhausted"] for q in monthly), "monthly should be exhausted"
+    assert all(not q["exhausted"] for q in daily), "daily must remain healthy"
+
+
+async def test_med7_rollover_advances_multiple_periods():
+    """Codex MED #7: a quota row that's days behind rolls forward in a loop."""
+    from datetime import UTC, datetime, timedelta
+
+    r = router()
+    # Seed a row that's 5 days in the past
+    past_start = datetime.now(UTC) - timedelta(days=5)
+    past_end = past_start + timedelta(days=1)
+    await r.state.upsert_quota_cap(
+        provider="groq", model="llama-3.3-70b-versatile",
+        period="daily", limit_type="tokens",
+        limit_value=1000, period_start=past_start, period_end=past_end,
+    )
+    # Mark exhausted in the old period
+    await r.state.mark_quota_exhausted(
+        "groq", "llama-3.3-70b-versatile", period="daily",
+    )
+    # Reading should roll forward 5 times in a loop
+    quotas = await r.state.get_quota_state(
+        "groq", "llama-3.3-70b-versatile", "default",
+    )
+    now = datetime.now(UTC)
+    assert all(q["period_end"] > now for q in quotas), \
+        "period_end must be in the future after rollover"
+    assert all(not q["exhausted"] for q in quotas), \
+        "rollover must reset exhausted flag"
+
+
+async def test_med8_store_error_body_false_redacts():
+    """Codex MED #8: store_error_body=False stores only the http class."""
+    r = router(store_error_body=False, error_streak_to_open=2)
+    sensitive = "API key sk-abc123 was rejected. prompt: My SSN is 123-45-6789."
+    await r.record_outcome(
+        provider="groq", model="llama-3.3-70b-versatile",
+        success=False, status_code=503, error_message=sensitive,
+    )
+    await r.record_outcome(
+        provider="groq", model="llama-3.3-70b-versatile",
+        success=False, status_code=503, error_message=sensitive,
+    )
+    circuit = await r.state.get_circuit(
+        "groq", "llama-3.3-70b-versatile", "default",
+    )
+    assert circuit["last_error"] == "http_503", (
+        f"expected redacted 'http_503', got {circuit['last_error']!r}"
+    )
+    assert "sk-abc123" not in (circuit["last_error"] or "")
+    assert "SSN" not in (circuit["last_error"] or "")
+
+
+async def test_med10_estimated_tokens_block_at_near_cap():
+    """Codex MED #10: a request whose estimated cost would exceed near_cap is skipped."""
+    r = router(quota_near_cap_pct=0.9)
+    await r.seed_caps({"groq": {"llama-3.3-70b-versatile":
+                                {"daily/tokens": 1000}}})
+    # Bring usage to 850/1000 = 85%.
+    await r.record_outcome(
+        provider="groq", model="llama-3.3-70b-versatile",
+        success=True, tokens_in=850, tokens_out=0,
+    )
+    # Request asking for 100 more tokens: projected = 850+100 = 950/1000 = 95% >= 90%.
+    d = await r.guard(
+        provider="groq", model="llama-3.3-70b-versatile",
+        estimated_input_tokens=50, estimated_output_tokens=50,
+    )
+    assert not d.allow
+    assert "near_cap" in d.reason
+
+
+async def test_med3_prune_expired_drops_old_blocks():
+    """Codex MED #3: prune_expired() removes blocks whose TTL is past."""
+    from datetime import UTC, datetime, timedelta
+
+    r = router()
+    # Inject an already-expired rate-limit block directly (simulating long sit).
+    r.state._rate_limits[("groq", "llama-3.3-70b-versatile", "default")] = [{
+        "dimension": "stale", "blocked_until": datetime.now(UTC) - timedelta(hours=1),
+        "bucket_used": 0, "bucket_limit": 0, "bucket_window_s": 60,
+        "updated_at": datetime.now(UTC) - timedelta(hours=1),
+    }]
+    pruned = r.state.prune_expired()
+    assert pruned == 1
+    assert ("groq", "llama-3.3-70b-versatile", "default") not in r.state._rate_limits
+
+
 @pytest.mark.parametrize("body,expected", [
     ("You exceeded your monthly quota", True),
     ("quota exceeded for this period", True),
@@ -216,5 +358,6 @@ async def test_seed_caps_from_default_toml():
     ("", False),
     (None, False),
 ])
-def test_quota_pattern_detection(body, expected):
+async def test_quota_pattern_detection(body, expected):
+    """Async wrapper avoids pytest-asyncio warning under strict mode."""
     assert looks_like_quota_exhausted(body) is expected
