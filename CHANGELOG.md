@@ -7,6 +7,23 @@ at 0.1.0; semver is enforced from 1.0.0 onwards.
 ## [Unreleased]
 
 ### Added
+- `PostgresState` — multi-host backend (asyncpg). Mirrors SqliteState 1:1
+  with native `timestamptz` and `BIGINT` columns. Atomic
+  `record_circuit_failure` via single DML statement that does
+  increment + status decision in one transaction (validated against
+  TimescaleDB with 5 concurrent failures converging to streak=5,
+  status=open). Activate with `pip install 'resilient-llm-router[postgres]'`.
+- Factory shorthand: `router(state="postgres://user:pw@host/db")`.
+- `headers.parse_headers()` — auto-detect of rate-limit headers from
+  4 dialects (Groq/OpenAI `x-ratelimit-*`, Anthropic, IETF draft,
+  Retry-After). When `record_outcome()` receives `response_headers`,
+  near-exhaustion (<5% remaining) sets a soft block before the next 429.
+- `probes.ProbeDaemon` — optional background asyncio task that scans
+  for open circuits with retry_at expired and runs a user-provided
+  probe function. On success closes the circuit; on failure backs off
+  exponentially. Off by default; user opts in by spawning. Capped
+  parallelism via `max_concurrent_probes`.
+- `list_open_due_circuits()` method added to all three backends.
 - `SqliteState` — production-ready persistent backend (single-host).
   Activate with `pip install 'resilient-llm-router[sqlite]'`. WAL mode,
   isolation_level=None, atomic `record_circuit_failure` via single-statement

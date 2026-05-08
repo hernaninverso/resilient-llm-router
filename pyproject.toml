@@ -23,9 +23,10 @@ keywords = ["llm", "router", "resilience", "rate-limit", "quota", "circuit-break
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pytest-asyncio>=0.23"]
-sqlite = ["aiosqlite>=0.19"]    # phase 1
-postgres = ["asyncpg>=0.29"]    # phase 1
+test = ["pytest>=8", "pytest-asyncio>=0.23", "aiosqlite>=0.19"]
+sqlite = ["aiosqlite>=0.19"]
+postgres = ["asyncpg>=0.29"]
+all = ["aiosqlite>=0.19", "asyncpg>=0.29"]
 
 [project.urls]
 Homepage = "https://github.com/eleata/resilient-llm-router"

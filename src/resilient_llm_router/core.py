@@ -418,11 +418,15 @@ def router(
             db_path = state[len("sqlite:"):] or ":memory:"
             resolved = SqliteState(db_path)
             # Caller must `await state.init()` separately.
+        elif state.startswith("postgres://") or state.startswith("postgresql://"):
+            from .postgres_state import PostgresState
+            resolved = PostgresState(dsn=state)
+            # Caller must `await state.init()` separately.
         else:
             raise ValueError(
                 f"Unknown state backend: {state!r}. "
                 "Use 'memory', 'sqlite::memory:', 'sqlite:/path/to.db', "
-                "or pass a State instance."
+                "'postgres://user:pw@host/db', or pass a State instance."
             )
     else:
         resolved = state

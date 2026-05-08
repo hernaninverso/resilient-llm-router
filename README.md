@@ -93,7 +93,45 @@ r = router(state=state)
 await state.close()  # on shutdown
 ```
 
-For multi-host deployments, a Postgres backend lands in Phase 1.
+For multi-host deployments, use the Postgres backend
+(`pip install resilient-llm-router[postgres]`):
+
+```python
+from resilient_llm_router import router
+from resilient_llm_router.postgres_state import PostgresState
+
+state = PostgresState(dsn="postgres://user:pw@host:5432/rlr")
+await state.init()
+r = router(state=state)
+```
+
+## Auto-recovery probe daemon (optional)
+
+Most apps don't need this — regular traffic acts as the probe. But for
+low-traffic apps where a single failure parks a provider open for hours
+longer than necessary, ship a tiny probe daemon:
+
+```python
+from resilient_llm_router.probes import ProbeDaemon
+
+async def my_probe(provider, model):
+    try:
+        # cheapest possible call to that provider — 1-token completion is fine
+        ...
+        return True, None
+    except Exception as e:
+        return False, str(e)
+
+daemon = ProbeDaemon(r, probe_fn=my_probe, interval_s=30)
+await daemon.start()
+# ... your application runs ...
+await daemon.stop()
+```
+
+The daemon scans for circuits whose `retry_at` has passed and probes them
+in parallel (capped at `max_concurrent_probes=4` by default). Failed
+probes get exponential backoff. Off by default — you opt in by spawning
+the daemon.
 
 ## How it differs from LiteLLM, ClawRouter, OmniRoute
 
@@ -138,13 +176,15 @@ case but not the only one.
 
 ## Status
 
-- ✅ MVP: 3 orthogonal states (rate-limit / quota / circuit)
-- ✅ Two backends: in-memory (default) + SQLite (persistent, multi-process safe)
+- ✅ 3 orthogonal states (rate-limit / quota / circuit)
+- ✅ Three backends: in-memory (default), SQLite (single-host), Postgres (multi-host)
+- ✅ Optional probe daemon for low-traffic auto-recovery
+- ✅ Auto-detect rate-limit headers (Groq / OpenAI / Anthropic / IETF dialects)
 - ✅ 5 providers seeded in `caps.toml` (Groq, Cerebras, Gemini, NVIDIA, Mistral)
-- ✅ 40/40 tests pass on Python 3.11 / 3.12 / 3.13
+- ✅ 59/59 tests pass on Python 3.11 / 3.12 / 3.13
 - ✅ Codex GPT-5 security audit applied: 2 HIGH + 6 MED bugs fixed pre-launch
-- 🔜 Phase 1 (post-validation): pypi publish, Postgres backend, probe daemon,
-  header auto-detect, integrations with LiteLLM / LibreChat / OpenClaw
+- 🔜 Validation gate (7 days): pypi publish + integration PRs land if a
+  real user adopts. Otherwise the code stays infra-internal.
 
 ## Maintenance
 

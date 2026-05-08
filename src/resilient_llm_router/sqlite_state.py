@@ -507,3 +507,20 @@ class SqliteState:
         # call get_circuit() afterwards. The router itself doesn't use
         # the return value of record_circuit_failure.
         return {"status": "see_get_circuit", "error_streak": -1}
+
+    async def list_open_due_circuits(
+        self, *, credential_alias: str = "default", limit: int = 50,
+    ) -> list[tuple[str, str]]:
+        """Return (provider, model) for circuits that are open and ready to retry."""
+        now_iso = _iso(datetime.now(UTC))
+        async with self._conn().execute(
+            """
+            SELECT provider, model FROM circuits
+            WHERE credential_alias = ? AND status = 'open'
+              AND retry_at_utc IS NOT NULL AND retry_at_utc <= ?
+            LIMIT ?
+            """,
+            (credential_alias, now_iso, limit),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [(r[0], r[1]) for r in rows]
