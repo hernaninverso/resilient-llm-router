@@ -353,17 +353,33 @@ def router(
     """Factory: build a Router with the chosen backend.
 
     Args:
-        state: "memory" (default), or a State subclass instance.
-        quota_caps: dict of caps; if None, default catalog is loaded from
-            `caps.toml` (5 providers seeded).
-        **kwargs: forwarded to Router (e.g. error_streak_to_open).
+        state: "memory" (default), "sqlite::memory:" (in-memory SQLite),
+            "sqlite:/path/to/db" (file-backed), or a State instance.
+        quota_caps: dict of caps; if None, the catalog stays empty until
+            you call ``await r.seed_caps()`` to load ``caps.toml``.
+        **kwargs: forwarded to Router (error_streak_to_open, store_error_body,
+            rate_limit_ttl_cap_s, quota_near_cap_pct, open_retry_after_s).
+
+    Examples:
+        >>> r = router()                            # in-memory
+        >>> r = router(state="sqlite::memory:")     # in-memory sqlite (tests)
+        >>> r = router(state="sqlite:/var/lib/rlr.db")  # file-backed
+        >>> r = router(state=my_custom_state)       # bring your own
     """
     if isinstance(state, str):
         if state == "memory":
-            state = MemoryState()
+            resolved: State = MemoryState()
+        elif state.startswith("sqlite:"):
+            from .sqlite_state import SqliteState
+            db_path = state[len("sqlite:"):] or ":memory:"
+            resolved = SqliteState(db_path)
+            # Caller must `await state.init()` separately.
         else:
             raise ValueError(
                 f"Unknown state backend: {state!r}. "
-                "Use 'memory' or pass a State instance."
+                "Use 'memory', 'sqlite::memory:', 'sqlite:/path/to.db', "
+                "or pass a State instance."
             )
-    return Router(state=state, quota_caps=quota_caps or {}, **kwargs)
+    else:
+        resolved = state
+    return Router(state=resolved, quota_caps=quota_caps or {}, **kwargs)

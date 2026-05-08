@@ -71,8 +71,21 @@ await r.record_outcome(
 > mode is on the Phase 1 roadmap.
 
 The router never blocks on I/O — the default backend is in-memory dict.
-For multi-process production, SQLite/Postgres backends are coming in
-Phase 1.
+For single-host production with persistence across restarts, use the
+SQLite backend (requires `pip install resilient-llm-router[sqlite]`):
+
+```python
+from resilient_llm_router import router
+from resilient_llm_router.sqlite_state import SqliteState
+
+state = SqliteState("./resilience.db")
+await state.init()
+r = router(state=state)
+# ... use r ...
+await state.close()  # on shutdown
+```
+
+For multi-host deployments, a Postgres backend lands in Phase 1.
 
 ## How it differs from LiteLLM, ClawRouter, OmniRoute
 
@@ -117,9 +130,13 @@ case but not the only one.
 
 ## Status
 
-- ✅ MVP: 3 states, in-memory backend, 5 providers seeded, 23/23 tests pass
-- 🔜 Phase 1: pypi publish, SQLite/Postgres backends, probe daemon, header
-  auto-detect, integrations with LiteLLM/LibreChat/OpenClaw
+- ✅ MVP: 3 orthogonal states (rate-limit / quota / circuit)
+- ✅ Two backends: in-memory (default) + SQLite (persistent, multi-process safe)
+- ✅ 5 providers seeded in `caps.toml` (Groq, Cerebras, Gemini, NVIDIA, Mistral)
+- ✅ 40/40 tests pass on Python 3.11 / 3.12 / 3.13
+- ✅ Codex GPT-5 security audit applied: 2 HIGH + 6 MED bugs fixed pre-launch
+- 🔜 Phase 1 (post-validation): pypi publish, Postgres backend, probe daemon,
+  header auto-detect, integrations with LiteLLM / LibreChat / OpenClaw
 
 ## Maintenance
 
