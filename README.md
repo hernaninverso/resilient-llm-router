@@ -60,9 +60,17 @@ await r.record_outcome(
     status_code=resp.status_code,
     error_message=resp.text if not success else None,
     retry_after_seconds=int(resp.headers.get("retry-after") or 0) or None,
+    response_headers=dict(resp.headers),  # auto-detect Groq/OpenAI/Anthropic/IETF
     tokens_in=usage.prompt_tokens, tokens_out=usage.completion_tokens,
 )
 ```
+
+If you forward `response_headers` to `record_outcome()`, the lib parses
+provider rate-limit headers (`x-ratelimit-*`, `anthropic-ratelimit-*`,
+`RateLimit-*`, `Retry-After`) and sets a soft rate-limit block when
+your remaining capacity drops below 5%. This means even providers not
+in `caps.toml` get accurate routing — and you stop getting 429s before
+they happen.
 
 > **Privacy note:** `error_message` is stored verbatim in `last_error` for
 > diagnostics. Provider error bodies sometimes contain prompt fragments,

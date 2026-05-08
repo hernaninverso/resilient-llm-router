@@ -197,6 +197,7 @@ class Router:
         status_code: int | None = None,
         error_message: str | None = None,
         retry_after_seconds: int | None = None,
+        response_headers: dict[str, str] | None = None,
         tokens_in: int = 0,
         tokens_out: int = 0,
     ) -> None:
@@ -209,7 +210,25 @@ class Router:
           - 5xx / timeout / generic           -> circuit error_streak++ (atomic);
                                                  open at threshold
         Success: closes any open/half_open circuit and bumps quota counters.
+
+        ``response_headers`` (optional) is parsed for rate-limit info — see
+        ``headers.parse_headers``. If the headers indicate near-exhaustion
+        (<5% remaining on any dimension), a soft rate-limit block is set
+        even on success, so the router stops sending traffic before 429.
         """
+        # Parse headers regardless of success — they carry forward-looking
+        # info about remaining capacity and reset windows.
+        if response_headers:
+            await self._consume_headers(
+                provider, model, credential_alias, response_headers,
+            )
+            # If headers carry retry_after, prefer it over the explicit arg
+            # (provider's authoritative).
+            from .headers import parse_headers
+            insight = parse_headers(response_headers)
+            if insight.retry_after_s and not retry_after_seconds:
+                retry_after_seconds = insight.retry_after_s
+
         if success:
             await self._on_success(provider, model, credential_alias,
                                    tokens_in, tokens_out)
@@ -219,6 +238,31 @@ class Router:
                 status_code=status_code,
                 error_message=error_message,
                 retry_after_seconds=retry_after_seconds,
+            )
+
+    async def _consume_headers(
+        self, provider: str, model: str, credential_alias: str,
+        headers: dict[str, str],
+    ) -> None:
+        """Apply rate-limit insight from response headers.
+
+        On near-exhaustion, set a soft block so the next ``guard()`` call
+        skips this candidate before we'd actually hit 429.
+        """
+        from .headers import parse_headers
+        insight = parse_headers(headers)
+        if insight.is_empty():
+            return
+        if insight.near_exhaustion:
+            # Use the smaller of the two reset windows, capped to 1h.
+            ttl_candidates = [t for t in
+                              (insight.requests_reset_s, insight.tokens_reset_s)
+                              if t and t > 0]
+            ttl = min(ttl_candidates) if ttl_candidates else 60
+            ttl = min(max(ttl, 1), self.rate_limit_ttl_cap_s)
+            await self.state.bump_rate_limit_block(
+                provider, model, "header_near_exhaustion", ttl,
+                credential_alias=credential_alias,
             )
 
     async def _on_success(
