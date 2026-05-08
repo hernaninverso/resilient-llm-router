@@ -184,7 +184,7 @@ class PostgresState:
     async def get_quota_state(
         self, provider: str, model: str, credential_alias: str,
     ) -> list[dict[str, Any]]:
-        # Codex MED #7: roll forward in a single SQL pass using arithmetic.
+        # audit MED #7: roll forward in a single SQL pass using arithmetic.
         # Daily: advance by N*1d such that period_end > NOW();
         # Monthly: harder to do in pure SQL portably, so we read and roll
         # in Python and write back if needed.

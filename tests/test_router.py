@@ -96,7 +96,7 @@ async def test_concurrent_failures_increment_streak_atomically():
 
 
 async def test_concurrent_failures_open_circuit_at_threshold():
-    """Codex audit HIGH #2 regression test:
+    """audit HIGH #2 regression test:
     5 concurrent failures with threshold=3 must leave status='open' AND
     streak=5. Pre-fix this race could leave streak=5 with status='closed'.
     """
@@ -120,7 +120,7 @@ async def test_concurrent_failures_open_circuit_at_threshold():
 
 
 async def test_indefinite_open_circuit_skips_in_guard():
-    """Codex audit HIGH #1 regression test:
+    """audit HIGH #1 regression test:
     A 401 sets retry_at=None. Pre-fix, guard() let traffic through because
     the check was `retry_at and retry_at > now`. Now we must skip.
     """
@@ -201,10 +201,10 @@ async def test_seed_caps_from_default_toml():
 
 # --- parser unit tests ---------------------------------------------------
 
-# --- MED fix tests (Codex audit deferred → applied in Phase 1 prep) ----
+# --- MED fix tests (the audit deferred → applied in Phase 1 prep) ----
 
 async def test_med4_retry_after_capped_at_1h():
-    """Codex MED #4: a malicious 24h Retry-After should be capped to 1h."""
+    """audit MED #4: a malicious 24h Retry-After should be capped to 1h."""
     r = router(rate_limit_ttl_cap_s=3600)
     await r.record_outcome(
         provider="groq", model="llama-3.3-70b-versatile",
@@ -222,7 +222,7 @@ async def test_med4_retry_after_capped_at_1h():
 
 
 async def test_med5_requests_increment_without_tokens():
-    """Codex MED #5: success with unknown tokens still increments request count."""
+    """audit MED #5: success with unknown tokens still increments request count."""
     r = router()
     await r.seed_caps({"groq": {"llama-3.3-70b-versatile":
                                 {"daily/requests": 100, "daily/tokens": 1_000_000}}})
@@ -239,7 +239,7 @@ async def test_med5_requests_increment_without_tokens():
 
 
 async def test_med6_quota_period_inferred_monthly_only():
-    """Codex MED #6: 'monthly limit' marks ONLY monthly, not daily."""
+    """audit MED #6: 'monthly limit' marks ONLY monthly, not daily."""
     r = router()
     await r.seed_caps({"groq": {"llama-3.3-70b-versatile":
                                 {"daily/tokens": 1_000_000,
@@ -259,7 +259,7 @@ async def test_med6_quota_period_inferred_monthly_only():
 
 
 async def test_med7_rollover_advances_multiple_periods():
-    """Codex MED #7: a quota row that's days behind rolls forward in a loop."""
+    """audit MED #7: a quota row that's days behind rolls forward in a loop."""
     from datetime import UTC, datetime, timedelta
 
     r = router()
@@ -287,7 +287,7 @@ async def test_med7_rollover_advances_multiple_periods():
 
 
 async def test_med8_store_error_body_false_redacts():
-    """Codex MED #8: store_error_body=False stores only the http class."""
+    """audit MED #8: store_error_body=False stores only the http class."""
     r = router(store_error_body=False, error_streak_to_open=2)
     sensitive = "API key sk-abc123 was rejected. prompt: My SSN is 123-45-6789."
     await r.record_outcome(
@@ -309,7 +309,7 @@ async def test_med8_store_error_body_false_redacts():
 
 
 async def test_med10_estimated_tokens_block_at_near_cap():
-    """Codex MED #10: a request whose estimated cost would exceed near_cap is skipped."""
+    """audit MED #10: a request whose estimated cost would exceed near_cap is skipped."""
     r = router(quota_near_cap_pct=0.9)
     await r.seed_caps({"groq": {"llama-3.3-70b-versatile":
                                 {"daily/tokens": 1000}}})
@@ -328,7 +328,7 @@ async def test_med10_estimated_tokens_block_at_near_cap():
 
 
 async def test_med3_prune_expired_drops_old_blocks():
-    """Codex MED #3: prune_expired() removes blocks whose TTL is past."""
+    """audit MED #3: prune_expired() removes blocks whose TTL is past."""
     from datetime import UTC, datetime, timedelta
 
     r = router()

@@ -59,7 +59,7 @@ async def test_401_indefinite_open_persisted(r):
 
 
 async def test_5xx_streak_opens_at_threshold_atomic(r):
-    """Codex HIGH #2 in SQLite: BEGIN IMMEDIATE serializes increment+decision."""
+    """audit HIGH #2 in SQLite: BEGIN IMMEDIATE serializes increment+decision."""
     for _ in range(3):
         await r.record_outcome(
             provider="groq", model="llama-3.3-70b-versatile",

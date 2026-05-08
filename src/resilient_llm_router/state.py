@@ -73,7 +73,7 @@ class MemoryState:
     for asyncio. Multi-process deployments need SQLite or Postgres backends
     (Phase 1). NOT thread-safe.
 
-    Codex MED #3: `prune_expired()` runs implicitly on each read to bound
+    audit MED #3: `prune_expired()` runs implicitly on each read to bound
     memory growth. With high-cardinality (provider, model, credential_alias)
     inputs this still grows, but expired rate-limit blocks won't accumulate.
     """
@@ -154,7 +154,7 @@ class MemoryState:
             if not r.get("period_end"):
                 active.append(r)
                 continue
-            # Codex MED #7: roll forward in a loop (not just one period).
+            # audit MED #7: roll forward in a loop (not just one period).
             # If the process was idle for several days/months, period_end
             # could be far in the past and a single advance would still
             # leave us before now, returning negative TTLs.
@@ -200,7 +200,7 @@ class MemoryState:
     ) -> None:
         """Mark quota records exhausted.
 
-        Codex MED #6: when `period` is given (e.g. 'daily' or 'monthly'),
+        audit MED #6: when `period` is given (e.g. 'daily' or 'monthly'),
         ONLY rows for that period are flagged. The synthesized fallback
         row uses the requested period (default 'daily') so we don't
         accidentally block traffic for ~30 days when the error said 'daily'.
@@ -338,7 +338,7 @@ class MemoryState:
     ) -> dict[str, Any]:
         """Atomically: increment error_streak, decide status, set retry_at.
 
-        This is the race-safe version that fixes Codex audit HIGH #2.
+        This is the race-safe version that fixes audit HIGH #2.
         The status decision is made INSIDE the same critical section as
         the increment, so concurrent failures cannot leave streak=N>=threshold
         with status='closed' (the previous bug).

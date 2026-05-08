@@ -106,7 +106,7 @@ class SqliteState:
     Concurrency: SQLite serializes writers but allows multiple readers via
     WAL mode. ``record_circuit_failure`` uses ``BEGIN IMMEDIATE`` so the
     increment + status decision is one atomic step (the contract that fixed
-    Codex HIGH #2).
+    audit HIGH #2).
     """
 
     def __init__(self, db_path: str = ":memory:") -> None:
@@ -208,7 +208,7 @@ class SqliteState:
                 "exhausted": bool(r[6]),
                 "last_429_at": _parse(r[7]),
             }
-            # Codex MED #7: roll forward in a loop.
+            # audit MED #7: roll forward in a loop.
             if row["period_end"] and row["period_end"] <= now:
                 row["current_usage"] = 0
                 row["exhausted"] = False
@@ -442,7 +442,7 @@ class SqliteState:
         threshold: int, open_retry_after_s: int,
         last_error: str | None,
     ) -> dict[str, Any]:
-        """Atomically increment error_streak and decide status (Codex HIGH #2).
+        """Atomically increment error_streak and decide status (audit HIGH #2).
 
         Implemented as a SINGLE atomic UPSERT statement with CASE
         expressions. SQLite serializes writers via WAL, and a single

@@ -171,7 +171,9 @@ async def main() -> None:
     print(f"  → {three_state['skipped_groq']:>4} skipped Groq calls (correctly)")
     print(f"  → {three_state['succeeded_via_cerebras']:>4} succeeded via Cerebras escalation")
     print()
-    print("Code diff between the two: ~50 lines (the 3 states + parsers).")
+    print("The implementation difference is small; the substance is")
+    print("classifying 429s by body content and persisting quota separately")
+    print("from short rate-limit cooldowns.")
     print("=" * 70)
 
 

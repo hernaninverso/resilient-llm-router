@@ -1,36 +1,28 @@
 # resilient-llm-router
 
-> **Your LLM router is wasting 1440 calls per day.** When OpenAI returns 429, your router can't tell if you hit a rate limit (60s) or burned your monthly quota (29 days). LiteLLM, ClawRouter, OmniRoute all conflate these. You retry uselessly until period rolls over. Run `python examples/persistence_demo.py` — see your router waste 1440 calls in 24h, then auto-recover.
+A small Python library that tracks three orthogonal states per
+`(provider, model, credential)` for multi-provider LLM routing:
+**rate-limit**, **quota**, and **circuit health**. The router decides
+which providers to skip *before* the call, and updates state from the
+response after.
 
-```
-  ┌─ 24h of traffic, 1 call/min ───────────────────────────────┐
-  single-state wasted    | ████████████████████████████████████████████████████████████ 1440/1440
-  3-state skipped Groq   | ···························································· 1441/1440
-  3-state Cerebras OK    | ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ 1441/1440
-  └─────────────────────────────────────────────────────────────────┘
-```
-
-## Why 3 states
-
-Single-state routers retry 1440 times in 24h when a provider hits monthly
-quota. 3-state routers separate `rate_limit` (60s TTL) from `quota`
-(period_end TTL) from `circuit` (transient health), so they skip the
-exhausted provider for 24h instead of beating it. Code diff: ~50 lines.
-
-```
-single-state: t=0 fail, t=60 fail, ... t=86340 fail (1440 wasted), t=86401 OK
-3-state:      t=0 fail (quota detected) → escalate, t=60 use Y, ... t=86401 X auto-restored
-```
+It's a state machine, not a proxy. You keep using your existing
+OpenAI/Anthropic/etc. client; the router answers "should I call this
+provider right now?" and "what should I learn from the response?".
 
 ## Install
 
 ```bash
-# Phase 0 (alpha) — install from source
+# Source install (alpha; no PyPI release yet)
 pip install git+https://github.com/eleata/resilient-llm-router.git
 
-# Phase 1 (post-validation) — pypi
-# pip install resilient-llm-router
+# Optional backends
+pip install 'resilient-llm-router[sqlite]   @ git+...'  # single-host persistent
+pip install 'resilient-llm-router[postgres] @ git+...'  # multi-host
 ```
+
+Zero required dependencies (stdlib only). The SQLite and Postgres
+backends are opt-in.
 
 ## Use
 
@@ -38,85 +30,118 @@ pip install git+https://github.com/eleata/resilient-llm-router.git
 from resilient_llm_router import router
 
 r = router()             # in-memory backend
-await r.seed_caps()      # explicit: load 5 providers from packaged caps.toml
+await r.seed_caps()      # load 5-provider catalog from packaged caps.toml
 
-# Pre-call
+# Pre-call: should we try this candidate?
 decision = await r.guard(
     provider="groq", model="llama-3.3-70b-versatile",
     estimated_input_tokens=500, estimated_output_tokens=200,
 )
 if not decision.allow:
-    # decision.reason: "rate_limited:api_429" | "quota_exhausted:monthly:tokens" | "circuit_open"
-    # decision.ttl_s: seconds until retry is sensible
-    # decision.skip_kind: "rate_limit" | "quota" | "circuit"
+    # decision.reason / decision.ttl_s / decision.skip_kind tell you why
     raise SkipProvider(decision.reason)
 
 # ... call your provider client here ...
 
-# Post-call
+# Post-call: feed the result back
 await r.record_outcome(
     provider="groq", model="llama-3.3-70b-versatile",
     success=success,
     status_code=resp.status_code,
     error_message=resp.text if not success else None,
     retry_after_seconds=int(resp.headers.get("retry-after") or 0) or None,
-    response_headers=dict(resp.headers),  # auto-detect Groq/OpenAI/Anthropic/IETF
+    response_headers=dict(resp.headers),  # optional, enables header auto-detect
     tokens_in=usage.prompt_tokens, tokens_out=usage.completion_tokens,
 )
 ```
 
-If you forward `response_headers` to `record_outcome()`, the lib parses
-provider rate-limit headers (`x-ratelimit-*`, `anthropic-ratelimit-*`,
-`RateLimit-*`, `Retry-After`) and sets a soft rate-limit block when
-your remaining capacity drops below 5%. This means even providers not
-in `caps.toml` get accurate routing — and you stop getting 429s before
-they happen.
+The router never blocks on I/O; the default backend is in-memory dict.
+For persistence across restarts use `SqliteState`; for multi-host use
+`PostgresState`.
 
-> **Privacy note:** `error_message` is stored verbatim in `last_error` for
-> diagnostics. Provider error bodies sometimes contain prompt fragments,
-> request IDs, or partial keys. If your prompts include PII, redact
-> `error_message` before passing it. A configurable `store_error_body=False`
-> mode is on the Phase 1 roadmap.
+> **Privacy note.** When `store_error_body=True` (the default), the
+> truncated provider error body is stored in `last_error` for diagnostics.
+> Provider errors sometimes echo prompt fragments, request IDs, or partial
+> keys back. If your prompts may contain PII, set `Router(store_error_body=False)`
+> to keep only the HTTP status class.
 
-The router never blocks on I/O — the default backend is in-memory dict.
-For single-host production with persistence across restarts, use the
-SQLite backend (requires `pip install resilient-llm-router[sqlite]`):
+## Why three states
 
-```python
-from resilient_llm_router import router
-from resilient_llm_router.sqlite_state import SqliteState
+When an LLM provider returns HTTP 429, the call site can't always tell
+whether it's:
 
-state = SqliteState("./resilience.db")
-await state.init()
-r = router(state=state)
-# ... use r ...
-await state.close()  # on shutdown
-```
+- a transient **per-minute rate limit** (retry in seconds), or
+- a **monthly/daily quota** that has been exhausted (retry only after
+  the period rolls over, possibly weeks away).
 
-For multi-host deployments, use the Postgres backend
-(`pip install resilient-llm-router[postgres]`):
+The two cases need very different cooldown TTLs. A single
+`unhealthy_until` field — common in routers that do generic circuit
+breaking — picks one TTL and applies it to both. Under the wrong
+choice, a quota-exhausted provider may be retried repeatedly until
+the quota window resets, or a transient rate limit triggers an
+unnecessary multi-hour fallback.
 
-```python
-from resilient_llm_router import router
-from resilient_llm_router.postgres_state import PostgresState
+One approach is to classify 429 responses using provider headers and
+explicit quota-related body text (`"monthly quota"`, `"daily limit"`,
+`"out of credits"`, …), then store quota cooldowns separately from
+short rate-limit cooldowns.
 
-state = PostgresState(dsn="postgres://user:pw@host:5432/rlr")
-await state.init()
-r = router(state=state)
-```
+A reproduction lives in `examples/persistence_demo.py`. It runs
+without network calls or API keys and prints a side-by-side ASCII
+chart of single-state vs. three-state behavior over a simulated 24h
+window with a 60s retry cadence.
 
-## Auto-recovery probe daemon (optional)
+## How this compares to other LLM routers
 
-Most apps don't need this — regular traffic acts as the probe. But for
-low-traffic apps where a single failure parks a provider open for hours
-longer than necessary, ship a tiny probe daemon:
+These three projects all default to a single cooldown TTL on HTTP 429,
+which is the failure mode this library is designed to address:
+
+- [LiteLLM](https://github.com/BerriAI/litellm) — `cooldown_time` is a
+  configurable single TTL applied to any deployment failure that exceeds
+  `allowed_fails`. Operators can set it per deployment, but the default
+  is generic and the body of the 429 isn't inspected.
+- [ClawRouter](https://github.com/BlockRunAI/ClawRouter) — categorizes
+  HTTP 403 with quota-keyword body as `quota_exceeded`, but every HTTP
+  429 is `rate_limited` with a hardcoded 60s cooldown
+  (`RATE_LIMIT_COOLDOWN_MS`). Most free-tier providers (Groq, Cerebras,
+  OpenAI, Anthropic) return 429 — not 403 — when a long-period cap is
+  hit, so the body isn't checked there.
+- [OmniRoute](https://github.com/diegosouzapw/OmniRoute) — classic
+  `failureThreshold` + `resetTimeout` circuit breaker; doesn't distinguish
+  failure modes by body.
+
+This library focuses on one narrower design choice: persisting quota
+windows separately from short rate-limit windows. It does not compete
+on routing strategy, model registry, caching, billing, or transport
+layer — those are non-goals here.
+
+## Backends
+
+- `MemoryState` (default) — in-process dict. Resets on restart. Fine
+  for development and single-process applications.
+- `SqliteState` — single-host persistent. WAL mode, atomic state
+  transitions via single-statement UPSERT. `pip install ...[sqlite]`.
+- `PostgresState` — multi-host. Same atomicity contract via single-DML
+  UPSERT serialized on the row's primary key.
+  `pip install ...[postgres]`.
+
+For a complete persistent example see
+[examples/starters/fastapi_middleware/](./examples/starters/fastapi_middleware/).
+
+## Optional probe daemon
+
+Most apps don't need this. Regular traffic acts as the probe: when
+`retry_at` passes, the next real call closes or reopens the circuit.
+For low-traffic apps where a single failure can park a provider open
+longer than necessary, `ProbeDaemon` runs on a jittered interval and
+calls a user-provided probe function:
 
 ```python
 from resilient_llm_router.probes import ProbeDaemon
 
 async def my_probe(provider, model):
     try:
-        # cheapest possible call to that provider — 1-token completion is fine
+        # cheapest possible call to that provider
         ...
         return True, None
     except Exception as e:
@@ -128,87 +153,54 @@ await daemon.start()
 await daemon.stop()
 ```
 
-The daemon scans for circuits whose `retry_at` has passed and probes them
-in parallel (capped at `max_concurrent_probes=4` by default). Failed
-probes get exponential backoff. Off by default — you opt in by spawning
-the daemon.
+The daemon caps parallel probes (default 4) and applies exponential
+backoff on consecutive failures.
 
-## How it differs from LiteLLM, ClawRouter, OmniRoute
+## Auto-detect rate-limit headers
 
-| | LiteLLM | ClawRouter | OmniRoute | resilient-llm-router |
-|---|---|---|---|---|
-| Failover between providers | ✅ | ✅ | ✅ | ✅ |
-| Rate-limit handling | retry+backoff | retry+backoff | retry+backoff | TTL from `Retry-After` |
-| Quota tracking | ❌ | ❌ | ❌ | persistent, period-aware |
-| Circuit breaker | basic | basic | basic | stateful FSM (closed/open/half_open) |
-| Distinguishes 429-rate from 429-quota | ❌ | ❌ | ❌ | ✅ |
-
-The first 3 conflate 429-rate-limit with 429-quota-exhausted. That's the bug.
-
-## FAQ
-
-**Q: How is this different from LiteLLM?**
-LiteLLM has retry + simple fallback. We have stateful failover that
-distinguishes rate-limit from quota-exhausted from circuit. Run
-`persistence_demo.py` to see the difference visually.
-
-**Q: Is this overkill for 1-2 providers?**
-Yes. This shines when you route 3+ providers with mixed free/paid tiers.
-For single-provider stacks, use plain retries with exponential backoff.
-
-**Q: What if my provider isn't in `caps.toml`?**
-Open a PR. The catalog is community-maintained. Auto-detect via response
-headers (Retry-After, x-ratelimit-*) covers most cases.
-
-**Q: Production-ready?**
-Alpha. Used in production at one place (the author's). No SLAs. See
-[MAINTENANCE.md](./MAINTENANCE.md) for support model.
-
-**Q: Does this make calls or wrap a client?**
-Neither. It's pure state — `guard()` returns a Decision, `record_outcome()`
-mutates state. You wire it into your existing client. See
-[examples/openai_failover.py](./examples/openai_failover.py).
-
-**Q: Why "resilient" not "free" in the name?**
-The lib doesn't care if your providers are free or paid. It cares about
-distinguishing failure modes. Free-tier orchestration is one common use
-case but not the only one.
+If you forward `response_headers` to `record_outcome()`, the library
+parses `x-ratelimit-*` (Groq/OpenAI), `anthropic-ratelimit-*`, the
+[IETF draft](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/)
+`RateLimit-*`, and `Retry-After`. When remaining capacity drops below
+5%, a soft block is set so the next `guard()` call skips that
+candidate before a 429 happens.
 
 ## Status
 
-- ✅ 3 orthogonal states (rate-limit / quota / circuit)
-- ✅ Three backends: in-memory (default), SQLite (single-host), Postgres (multi-host)
-- ✅ Optional probe daemon for low-traffic auto-recovery
-- ✅ Auto-detect rate-limit headers (Groq / OpenAI / Anthropic / IETF dialects)
-- ✅ 5 providers seeded in `caps.toml` (Groq, Cerebras, Gemini, NVIDIA, Mistral)
-- ✅ 59/59 tests pass on Python 3.11 / 3.12 / 3.13
-- ✅ Codex GPT-5 security audit applied: 2 HIGH + 6 MED bugs fixed pre-launch
-- 🔜 Validation gate (7 days): pypi publish + integration PRs land if a
-  real user adopts. Otherwise the code stays infra-internal.
+- 3 states (rate-limit / quota / circuit) with composite key
+  `(provider, model, credential_alias)`
+- Three backends: in-memory, SQLite, Postgres
+- 5 providers in the seeded catalog: Groq, Cerebras, Gemini AI Studio,
+  NVIDIA NIM, Mistral La Plateforme
+- 59 tests on Python 3.11 / 3.12 / 3.13 (CI)
+- Optional probe daemon
+- Auto-detect of rate-limit response headers (4 dialects)
 
-## Maintenance
+This is alpha software. The API may change before 1.0. See
+[MAINTENANCE.md](./MAINTENANCE.md) for the support model and
+[CHANGELOG.md](./CHANGELOG.md) for what has changed.
 
-See [MAINTENANCE.md](./MAINTENANCE.md). TL;DR: alpha, MIT, archived after
-60 days inactivity. Security: hernan@inverso.cloud.
+## Caveats
+
+- The quota-keyword regex is best-effort. New providers may use
+  wording that isn't matched yet — open a PR with the new pattern.
+- `MemoryState` is single-process. Multi-process deployments must use
+  the SQLite or Postgres backend.
+- `caps.toml` reflects observed limits at the time of last update;
+  trust `Retry-After` headers and `record_outcome()` over the catalog
+  when both signals are available.
 
 ## More
 
-- **Why this exists, in essay form:**
-  [docs/essay-multi-provider-llm-routers-silently-fail.md](./docs/essay-multi-provider-llm-routers-silently-fail.md)
-- **Production starter examples:** [examples/starters/](./examples/starters/)
-  — FastAPI service, OpenAI SDK integration, Anthropic SDK integration
-- **Contributing:** [CONTRIBUTING.md](./CONTRIBUTING.md)
-- **Security:** [SECURITY.md](./SECURITY.md)
-- **Changelog:** [CHANGELOG.md](./CHANGELOG.md)
+- [examples/persistence_demo.py](./examples/persistence_demo.py) —
+  the side-by-side reproduction, no API keys needed
+- [examples/starters/](./examples/starters/) — FastAPI service +
+  OpenAI SDK + Anthropic SDK integration starters
+- [docs/essay-multi-provider-llm-routers-silently-fail.md](./docs/essay-multi-provider-llm-routers-silently-fail.md)
+  — long-form discussion of the failure mode
+- [CONTRIBUTING.md](./CONTRIBUTING.md), [SECURITY.md](./SECURITY.md),
+  [MAINTENANCE.md](./MAINTENANCE.md), [CHANGELOG.md](./CHANGELOG.md)
 
 ## License
 
 MIT. See [LICENSE](./LICENSE).
-
-## Acknowledgements
-
-The 3-state pattern was first shipped in production inside a private
-inference gateway, then extracted here as a standalone library after a
-9-round consensus review by 5 independent LLM advisors. Caps catalog
-cross-references
-[cheahjs/free-llm-api-resources](https://github.com/cheahjs/free-llm-api-resources).

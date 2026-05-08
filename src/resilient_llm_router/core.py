@@ -27,7 +27,7 @@ from .state import MemoryState, State
 DEFAULT_ERROR_STREAK_TO_OPEN = 3
 DEFAULT_OPEN_RETRY_AFTER_S = 60
 DEFAULT_QUOTA_NEAR_CAP_PCT = 0.97
-# Codex MED #4: cap rate-limit TTL so a malicious / buggy upstream can't park
+# audit MED #4: cap rate-limit TTL so a malicious / buggy upstream can't park
 # us out for years via Retry-After. Long values almost certainly mean quota,
 # not transient rate limit; the quota path takes care of period-end TTLs.
 DEFAULT_RATE_LIMIT_TTL_CAP_S = 3600  # 1 hour
@@ -36,7 +36,7 @@ DEFAULT_RATE_LIMIT_TTL_CAP_S = 3600  # 1 hour
 # in error bodies. A 429 alone never marks quota exhausted — only an explicit
 # keyword does. This is the bug LiteLLM/ClawRouter/OmniRoute have.
 #
-# Codex MED #6: each pattern carries a hint about which period it implies, so
+# audit MED #6: each pattern carries a hint about which period it implies, so
 # we can mark *only* that period exhausted instead of all of them. Falling
 # back to "daily" (the more conservative period) is safe — a daily exhausted
 # row simply expires sooner than monthly.
@@ -109,7 +109,7 @@ class Router:
     open_retry_after_s: int = DEFAULT_OPEN_RETRY_AFTER_S
     quota_near_cap_pct: float = DEFAULT_QUOTA_NEAR_CAP_PCT
     rate_limit_ttl_cap_s: int = DEFAULT_RATE_LIMIT_TTL_CAP_S
-    # Codex MED #8: privacy. When False, only status_code class is stored in
+    # audit MED #8: privacy. When False, only status_code class is stored in
     # last_error (e.g. "http_429" instead of full response body) so prompt
     # fragments / partial keys never enter persistent state.
     store_error_body: bool = True
@@ -138,7 +138,7 @@ class Router:
             retry_at = circuit.get("retry_at")
             if retry_at is None:
                 # Indefinite open (e.g. 401/403) — must stay closed for traffic
-                # until manual reset. Codex audit HIGH #1.
+                # until manual reset. audit HIGH #1.
                 return Decision(allow=False, reason="circuit_open_indefinite",
                                 ttl_s=None, skip_kind="circuit")
             if retry_at > now:
@@ -157,7 +157,7 @@ class Router:
             return Decision(allow=False, reason=f"rate_limited:{dim}",
                             ttl_s=ttl, skip_kind="rate_limit")
 
-        # 3 & 4. Quota. Codex MED #10: factor in the estimated cost of THIS
+        # 3 & 4. Quota. audit MED #10: factor in the estimated cost of THIS
         # request. A request whose estimated tokens push usage over the cap
         # is skipped before it's made — never overshoot.
         estimated_total_tokens = (estimated_input_tokens or 0) + (estimated_output_tokens or 0)
@@ -276,7 +276,7 @@ class Router:
                 status="closed", error_streak=0, success_streak=1,
                 last_error=None, retry_at=None,
             )
-        # Codex MED #5: always bump request counters on success — they're
+        # audit MED #5: always bump request counters on success — they're
         # accurate even when token usage is unknown (some providers return
         # usage=null). Token counters only bump when tokens are reported.
         for period in ("daily", "monthly"):
@@ -295,7 +295,7 @@ class Router:
         *, status_code: int | None, error_message: str | None,
         retry_after_seconds: int | None,
     ) -> None:
-        # Codex MED #8: optionally redact error body before persistence.
+        # audit MED #8: optionally redact error body before persistence.
         # Default ON for backwards compat; users with PII-bearing prompts
         # should set Router(store_error_body=False).
         safe_error: str | None
@@ -320,13 +320,13 @@ class Router:
         # 429 — disambiguate.
         if status_code == 429:
             if looks_like_quota_exhausted(error_message):
-                # Codex MED #6: only mark the inferred period exhausted, not all.
+                # audit MED #6: only mark the inferred period exhausted, not all.
                 period = infer_quota_period(error_message)
                 await self.state.mark_quota_exhausted(
                     provider, model, credential_alias, period=period,
                 )
                 return
-            # Codex MED #4: cap rate-limit TTL. A Retry-After of 24h almost
+            # audit MED #4: cap rate-limit TTL. A Retry-After of 24h almost
             # certainly means quota; we already missed the keyword detection,
             # so cap to 1h and let the next failure re-evaluate.
             ttl = min(retry_after_seconds or 60, self.rate_limit_ttl_cap_s)
@@ -336,7 +336,7 @@ class Router:
             )
             return
 
-        # 5xx / timeout / generic — atomic record_circuit_failure (Codex HIGH #2).
+        # 5xx / timeout / generic — atomic record_circuit_failure (audit HIGH #2).
         await self.state.record_circuit_failure(
             provider=provider, model=model, credential_alias=credential_alias,
             threshold=self.error_streak_to_open,

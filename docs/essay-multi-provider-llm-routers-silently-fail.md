@@ -1,133 +1,136 @@
 # How multi-provider LLM routers silently fail
 
-*A diagnosis of a bug that lives in LiteLLM, ClawRouter, OmniRoute, and
-probably the homegrown router you wrote last quarter.*
+A failure mode common to several Python LLM routers: a 429 caused by an
+exhausted long-period quota is treated identically to a 429 caused by a
+transient per-minute rate limit. The cooldown TTL ends up applied to
+both, and one of the two cases is wrong by orders of magnitude.
+
+This essay describes the failure mode in concrete terms and outlines the
+small fix.
 
 ---
 
-## The 3 a.m. page that started this
+## The shape of the failure
 
-Last week a free-tier LLM provider hit its monthly token cap at 03:14
-UTC. My homegrown router — modeled on the patterns I'd seen in LiteLLM
-and ClawRouter — treated the resulting `429` as a transient rate limit
-and retried every 60 seconds for the next 5 hours before I noticed. By
-the time I rolled out a workaround, the router had wasted **312 round
-trips** on a provider that wasn't going to respond until the calendar
-flipped to next month.
+Most LLM routers track a single "this provider is unhealthy until X"
+field per deployment. When a request fails, the router sets `X = now +
+cooldown`, and `is_call_allowed()` returns `False` until then.
 
-No exception was raised. No alert fired. The router was doing exactly
-what its code said: receive a `429`, wait 60 seconds, try again. Forever.
+That works perfectly for a transient per-minute rate limit, where
+"cooldown" is correctly measured in seconds. It works very badly for a
+monthly quota cap, where the provider only resumes serving requests
+when its billing period rolls over — possibly weeks away.
 
-This is the bug. It's invisible because it never errors out — it just
-silently torches your free quota and your CPU/network for hours.
+A trace, with `cooldown = 60s`, against a provider that exhausted its
+monthly token budget at `t=0`:
+
+```
+t=0       Provider returns 429 (body: "monthly quota exhausted")
+          Router sets unhealthy_until = t+60s
+t=60      Router's is_call_allowed() → True → call → 429 again
+          Router sets unhealthy_until = t+120s
+t=120     ... same cycle ...
+... (1440 more retries in 24h, all fail) ...
+t=86400   Period rolls over, provider works
+```
+
+That's roughly 1440 wasted round trips per day per provider, until the
+billing period ends. No exception is raised — the router believes it
+is working as designed.
 
 ---
 
-## The shape of the bug
+## How current routers handle this
 
-Every multi-provider router I've read makes the same modeling mistake:
-they have **one** state for upstream health. Call it `unhealthy_until`.
-When a provider returns a `429`, the router sets
-`unhealthy_until = now + 60s` and moves on. After 60 seconds, the
-provider is "healthy" again — meaning the router will try it.
+I read the routing layers of three projects in the space:
 
-That works perfectly for the case the design assumed: a transient
-per-minute rate limit. It is *catastrophically* wrong for a monthly
-quota cap, because:
+**LiteLLM** (`BerriAI/litellm`). The `Router` class exposes
+`cooldown_time` (single TTL) and `allowed_fails` (count). When a
+deployment exceeds `allowed_fails`, it goes into the `CooldownCache`
+for `cooldown_time`. Operators can configure both per deployment, but
+the body of the failure isn't inspected. A 429 caused by a quota cap
+gets the same TTL as a 429 caused by RPM throttling.
 
-```
-t=0       Provider X returns 429 (body: "monthly_quota_exhausted")
-t=0       Router: unhealthy_until = t+60s
-t=60      Router: X is healthy → call X → 429 again
-t=60      Router: unhealthy_until = t+120s
-t=120     Router: X is healthy → call X → 429 again
-... (1440 more times in 24h, all fail) ...
-t=86401   Period rolls over, X actually works
-```
+**ClawRouter** (`BlockRunAI/ClawRouter`). The `categorizeError` function
+in `proxy.ts` classifies failures. For HTTP 403, the body is matched
+against `/plan.*limit|quota.*exceeded|subscription|allowance/i` and, on
+a hit, returns `quota_exceeded`. For HTTP 429, the function returns
+`rate_limited` regardless of body. The cooldown for `rate_limited` is
+`RATE_LIMIT_COOLDOWN_MS = 60_000` — a hardcoded 60 seconds. Most
+free-tier providers I've worked with return 429 (not 403) when a
+long-period cap is hit, so the quota-exceeded branch never fires.
 
-That's **1440 wasted round trips per day** until the provider's billing
-period rolls over. If you have multiple providers with different cap
-windows, you can have several of them stuck in this state at once.
+**OmniRoute** (`diegosouzapw/OmniRoute`). A textbook circuit breaker
+FSM in `circuitBreaker.ts`: `failureThreshold` (count) and
+`resetTimeout` (single TTL). Custom `isFailure(error)` callback is
+allowed, but the default treats any exception equally.
 
-I wrote a tiny reproduction so the picture is concrete:
-
-```
-  ┌─ 24h of traffic, 1 call/min ───────────────────────────────┐
-  single-state wasted    | ████████████████████████████████████ 1440/1440
-  3-state skipped Groq   | ········································ 1441/1440
-  3-state Cerebras OK    | ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ 1441/1440
-  └──────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Why does every router get this wrong?
-
-Because the HTTP signal is the same: status code `429`. Distinguishing
-*rate-limit* from *quota* requires reading the response **body** (and
-sometimes the headers) and pattern-matching against keywords like
-"monthly quota exhausted", "daily limit reached", "billing cap", "out
-of credits". I went and re-read the source of the three biggest
-open-source routers in this space:
-
-- **LiteLLM** (`BerriAI/litellm`, ~25k ⭐) — single retry-after window,
-  no quota distinction.
-- **ClawRouter** (`BlockRunAI/ClawRouter`) — same.
-- **OmniRoute** (`diegosouzapw/OmniRoute`) — same.
-
-All three handle `429` with a single TTL. They all have the bug.
-
-I have no theory of malice; I think the bug exists because the rate
-limit case is common and the quota case is rare-but-painful, and "one
-state suffices" is the reasonable first design.
+None of these is a defect of negligence. The failure mode requires
+parsing the response *body* on a status code most projects map to a
+single category. The fix is small but easy to miss.
 
 ---
 
 ## Three states, not one
 
-The fix is to track three orthogonal states per `(provider, model,
-credential_alias)`:
+The fix is to track three orthogonal pieces of state per
+`(provider, model, credential_alias)`:
 
-1. **`rate_limit_state`** — short-lived TTL from `Retry-After` headers.
-   Default 60s, capped at 1h.
-2. **`quota_state`** — long-period (`daily` or `monthly`) consumption
-   counter. `exhausted=True` is only set when the response **body**
-   explicitly mentions a long-period cap. The TTL is the time until
-   the period rolls over (up to ~30 days for `monthly`).
-3. **`circuit_state`** — closed/open/half_open from 5xx and timeout
-   streaks. Independent of the other two — a provider can be healthy
-   on rate/quota but flaky on the network path.
+1. `rate_limit_state` — short-lived TTL from `Retry-After` headers,
+   capped at 1 hour by default. Per-dimension (RPM/TPM/RPD).
+2. `quota_state` — long-period (`daily` or `monthly`) consumption.
+   `exhausted=True` is set only when the response body matches a known
+   quota keyword. The TTL is the time until the period rolls over.
+3. `circuit_state` — closed/open/half-open from generic 5xx and
+   timeout streaks. Independent of the other two: a provider can be
+   healthy on rate/quota but flaky on the network path, or vice
+   versa.
 
-The decision logic in routing-guard becomes:
+Pre-call, the routing decision becomes:
 
 ```
-if circuit_open(retry_at > now):    skip (transient, will retry)
-if circuit_open(retry_at is None):  skip (auth / hard-disable, manual reset)
-if rate_limit_active:               skip (60s-1h)
-if quota_exhausted:                 skip (until period_end)
-if quota_near_cap:                  skip (until period_end)
+if circuit_open(retry_at > now):    skip until retry_at
+if circuit_open(retry_at is None):  skip indefinitely (auth failure)
+if rate_limit_active:               skip 60s–1h
+if quota_exhausted:                 skip until period_end
+if quota_near_cap:                  skip until period_end
 otherwise:                          allow
 ```
 
-The total amount of code is ~50 lines once you stop conflating things.
+Post-call, the failure dispatch becomes:
+
+```
+status 429 + body matches quota keyword:    update quota_state
+status 429 + Retry-After (no quota body):   update rate_limit_state
+status 401 / 403 (auth):                     open circuit indefinitely
+status 5xx / timeout (transient):            increment circuit error_streak
+status 200:                                  bump quota counters; close circuit
+```
+
+The state contracts are simple enough that in-memory, SQLite, and
+Postgres backends share the same Protocol. The implementation is small
+relative to the failure mode it addresses; the difficulty is mostly in
+the failure-classification regex and in keeping the increment + status
+decision atomic under concurrent failures.
 
 ---
 
-## Two HIGH bugs the audit caught in my own first draft
+## Two bugs the adversarial review caught in my own first draft
 
-Before publishing the library I ran the implementation through Codex
-GPT-5 as an adversarial reviewer. It caught two HIGH-severity bugs in
-my own code that I would have shipped otherwise:
+Before publishing the implementation I ran it through an adversarial
+review. Two HIGH-severity bugs were caught that I would have shipped
+otherwise.
 
-**HIGH #1.** Auth failures (`401` / `403`) need to open the circuit
-*indefinitely* — there's no point retrying a bad API key. My first
-draft set `retry_at=None` to mean "never retry", but the guard
+**Auth circuit not respected.** A 401 / 403 should keep the circuit
+open indefinitely — there's no point retrying a rejected API key. My
+first draft set `retry_at=None` to mean "never retry", but the guard
 function checked `if retry_at and retry_at > now`, which is *falsy*
-when `retry_at is None`. Net effect: traffic kept flowing on a key
-that had already been rejected. Every call would 401 again.
+when `retry_at is None`. Net effect: traffic kept flowing on a key the
+provider had already rejected. Every call would re-fail with the same
+401.
 
-**HIGH #2.** A race condition in opening the circuit at threshold.
-The original code did read-decide-write across two awaits:
+**Race in circuit opening.** The original code did read-decide-write
+across two awaits:
 
 ```python
 streak = (await get_circuit()).error_streak
@@ -138,46 +141,48 @@ else:
 ```
 
 Two concurrent failures could both read `streak=2`, both decide
-`will_open=False`, both write `status='closed'` with their respective
-streak increments. The post-condition: `streak=4 >= threshold=3` but
-`status='closed'`. The fix is to do increment + status decision in
-one atomic SQL statement (`UPSERT ... DO UPDATE SET status = CASE
-WHEN error_streak + 1 >= threshold THEN 'open' ELSE status END`).
+`will_open=False`, and both write `status='closed'` with their
+respective increments. The post-condition: `streak=4 >= threshold=3`
+but `status='closed'`. The fix is to do increment + status decision in
+one atomic SQL statement:
 
-Both bugs are now regression-tested. Both are exactly the kind of bug
-that single-process tests on a quiet branch never catch.
+```sql
+UPDATE circuits SET
+  error_streak = error_streak + 1,
+  status = CASE
+      WHEN error_streak + 1 >= ? THEN 'open'
+      ELSE status
+  END
+WHERE ...
+```
+
+Both bugs now have regression tests. Both are exactly the kind of bug
+single-process tests on a quiet branch don't catch.
 
 ---
 
 ## What this is and isn't
 
-It's a 600-LoC Python library, MIT-licensed, with three backends (in-
-memory, SQLite, Postgres), no required dependencies, and 59 tests on
-Python 3.11/3.12/3.13. It's *state* — it doesn't make HTTP calls or
-wrap an LLM client. You wire `guard()` and `record_outcome()` into your
-existing OpenAI/Anthropic/whatever client.
+It's a small Python library, MIT-licensed, with three backends
+(in-memory, SQLite, Postgres) and zero required runtime dependencies.
+It does state — it doesn't make HTTP calls or wrap a client. You use
+your existing OpenAI/Anthropic/etc. SDK and call `guard()` before each
+request and `record_outcome()` after.
 
-It's not a proxy, not a SaaS, not a SDK rewrite. The stable comparison
-is "LiteLLM with one less bug class".
-
-It's alpha. It's been in production at one place (mine) for about a
-week. Validation gate over the next 7 days: if at least one developer
-tries to integrate it, I'll keep going (pypi publish, more parsers,
-PRs to LibreChat / OpenClaw / OmniRoute upstream). If nothing happens,
-the code goes back to being internal infra in the project that
-originally needed it.
-
-Either way, you now know the bug.
+It is alpha. It does what it says, and the failure mode it addresses
+is real, but I would not bet a production system on a one-week-old
+library written by one person. The point of writing this essay
+alongside the code is so that even if this particular implementation
+goes nowhere, the pattern is documented and someone else's router can
+adopt it.
 
 ---
 
 ## Repo
 
-- Code: `https://github.com/eleata/resilient-llm-router`
+- Code: <https://github.com/eleata/resilient-llm-router>
 - Persistence demo (no deps, no API keys): `python examples/persistence_demo.py`
-- Headlines + caps catalog: `caps.toml` (5 providers seeded;
-  community PRs welcome)
+- Caps catalog (5 providers seeded): `src/resilient_llm_router/caps.toml`
 
-If you want to see the bug fail in your own router: run that demo
-side-by-side with whatever you're using and compare the wasted-call
-counts.
+If you maintain or use a router that has the failure mode described
+here, I'd be glad to compare notes.

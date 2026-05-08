@@ -32,39 +32,39 @@ at 0.1.0; semver is enforced from 1.0.0 onwards.
   `router(state="sqlite:/path/to.db")`. Caller must `await state.init()`.
 - 8 SQLite-backed regression tests including persistence across close/open
   cycle and 5-way concurrent failures.
-- `Router(store_error_body=False)` opt-in privacy mode (Codex MED #8).
-- `Router(rate_limit_ttl_cap_s=…)` cap on Retry-After (default 1h, Codex MED #4).
+- `Router(store_error_body=False)` opt-in privacy mode (audit MED #8).
+- `Router(rate_limit_ttl_cap_s=…)` cap on Retry-After (default 1h, audit MED #4).
 - Period inference in 429 quota detection — only the matching daily/monthly
-  row is flagged (Codex MED #6).
+  row is flagged (audit MED #6).
 - Quota period rollover loops forward when multiple periods elapsed
-  (Codex MED #7).
-- `MemoryState.prune_expired()` for bounded memory growth (Codex MED #3).
+  (audit MED #7).
+- `MemoryState.prune_expired()` for bounded memory growth (audit MED #3).
 - `estimated_input_tokens` + `estimated_output_tokens` factor into the
-  near-cap pre-check (Codex MED #10).
+  near-cap pre-check (audit MED #10).
 - `infer_quota_period()` helper exposed for parser introspection.
 - CONTRIBUTING.md, SECURITY.md.
 
 ### Changed
 - Request quota counters now bump on every successful call, not just calls
-  with non-zero token usage (Codex MED #5).
+  with non-zero token usage (audit MED #5).
 
 ### Fixed
 - **HIGH:** Indefinite circuit (auth 401/403) was not being respected by
   `guard()`. Pre-fix, `retry_at=None` slipped past the `retry_at and
   retry_at > now` check. Now skips with reason `circuit_open_indefinite`.
-  (Codex audit HIGH #1.)
+  (audit HIGH #1.)
 - **HIGH:** Race condition in circuit open-at-threshold under `--workers=2`.
   Pre-fix, `_on_failure()` did read-decide-write across two awaits; concurrent
   failures could leave streak ≥ threshold with status='closed'. Now uses
   atomic `record_circuit_failure()` backend method that does increment +
-  status decision in a single critical section. (Codex audit HIGH #2.)
+  status decision in a single critical section. (audit HIGH #2.)
 - README install URL: `github.com/hernan` → `github.com/eleata` (404 fix).
 - README: `router()` does NOT auto-seed; `await r.seed_caps()` is explicit.
 - `examples/openai_failover.py`: caller now owns the router instance so
   state actually persists across calls.
 
 ### Security
-- Codex GPT-5 audit applied pre-launch: 2 HIGH + 6 MED bugs caught and
+- adversarial pre-launch review applied: two HIGH and six MED bugs were caught and
   fixed. See SECURITY.md for known security-relevant trade-offs.
 
 ## [0.1.0] — 2026-05-08
@@ -85,8 +85,9 @@ at 0.1.0; semver is enforced from 1.0.0 onwards.
 - GitHub Actions CI matrix.
 
 ### Notes
-- Plan validated by 9-round consensus review with 5 free LLM advisors
-  (Cerebras Qwen3-235B, Groq Llama-3.3-70B, NVIDIA Llama-3.3-70B, Mistral,
-  Codex GPT-5). Final round: 1 APPROVE + 4 APPROVE_CON_CAMBIOS, 0 REJECT.
 - Pattern first shipped in production inside a private inference gateway
   before extraction.
+- The implementation was reviewed against an adversarial prompt before
+  publication; two HIGH-severity bugs were caught (auth circuit ignored,
+  race in circuit-open decision) and fixed pre-release with regression
+  tests.

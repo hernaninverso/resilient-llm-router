@@ -48,8 +48,8 @@ cautious, not careless.
 ## What NOT to send (yet)
 
 - Hosted / SaaS proposals — out of scope, not happening.
-- Marketing / "rebrand" suggestions — naming was decided after a 9-round
-  council review.
+- Marketing / "rebrand" suggestions — please open an issue with reasoning before sending a
+  PR.
 - Drive-by linting changes spanning the whole codebase — please file
   an issue first.
 - Dependency additions without a strong case. Zero required deps is a
@@ -78,9 +78,11 @@ cautious, not careless.
 - One maintainer review approves a merge. If a PR sits more than 7 days
   without a reply, ping the maintainer in the PR — sometimes it slips.
 - Concurrency / state-machine changes require a regression test that
-  demonstrates the race or invariant being preserved. Codex GPT-5 caught
-  the 2 HIGH bugs in the original ship — we're not above getting it
-  wrong, but we are above shipping without a test.
+  demonstrates the race or invariant being preserved. Two HIGH-severity
+  bugs were caught in the initial implementation by an adversarial
+  review before publishing — both are now regression-tested. The
+  expectation is that future state-machine changes come with the same
+  rigor.
 
 ## Security disclosures
 
