@@ -1,0 +1,18 @@
+# Default owners for everything not explicitly covered below.
+*                                       @eleata
+
+# Backend modules — atomic state contracts, careful review.
+/src/resilient_llm_router/state.py      @eleata
+/src/resilient_llm_router/sqlite_state.py    @eleata
+/src/resilient_llm_router/postgres_state.py  @eleata
+
+# Header dialect parsers — provider-specific. New providers should
+# come with a CODEOWNER who maintains that section.
+/src/resilient_llm_router/headers.py    @eleata
+/src/resilient_llm_router/caps.toml     @eleata
+# Per-provider caps owners go here as community PRs land:
+# /src/resilient_llm_router/caps.toml   @eleata @<provider-owner>
+
+# Security policy & disclosure.
+SECURITY.md                             @eleata
+MAINTENANCE.md                          @eleata

@@ -191,6 +191,16 @@ case but not the only one.
 See [MAINTENANCE.md](./MAINTENANCE.md). TL;DR: alpha, MIT, archived after
 60 days inactivity. Security: hernan@inverso.cloud.
 
+## More
+
+- **Why this exists, in essay form:**
+  [docs/essay-multi-provider-llm-routers-silently-fail.md](./docs/essay-multi-provider-llm-routers-silently-fail.md)
+- **Production starter examples:** [examples/starters/](./examples/starters/)
+  — FastAPI service, OpenAI SDK integration, Anthropic SDK integration
+- **Contributing:** [CONTRIBUTING.md](./CONTRIBUTING.md)
+- **Security:** [SECURITY.md](./SECURITY.md)
+- **Changelog:** [CHANGELOG.md](./CHANGELOG.md)
+
 ## License
 
 MIT. See [LICENSE](./LICENSE).
