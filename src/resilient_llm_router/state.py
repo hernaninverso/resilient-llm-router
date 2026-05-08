@@ -59,6 +59,12 @@ class State(Protocol):
         increment_error_streak: bool = False,
     ) -> None: ...
 
+    async def record_circuit_failure(
+        self, *, provider: str, model: str, credential_alias: str,
+        threshold: int, open_retry_after_s: int,
+        last_error: str | None,
+    ) -> dict: ...
+
 
 class MemoryState:
     """In-process state. Resets on restart. Default backend for dev/tests.
@@ -246,3 +252,46 @@ class MemoryState:
             "retry_at": retry_at,
             "updated_at": now,
         }
+
+    async def record_circuit_failure(
+        self, *, provider: str, model: str, credential_alias: str,
+        threshold: int, open_retry_after_s: int,
+        last_error: str | None,
+    ) -> dict[str, Any]:
+        """Atomically: increment error_streak, decide status, set retry_at.
+
+        This is the race-safe version that fixes Codex audit HIGH #2.
+        The status decision is made INSIDE the same critical section as
+        the increment, so concurrent failures cannot leave streak=N>=threshold
+        with status='closed' (the previous bug).
+
+        For MemoryState the critical section is trivial (single-task asyncio),
+        but real backends (SQLite/Postgres) implement this as one transaction.
+        """
+        key = self._key(provider, model, credential_alias)
+        existing = self._circuits.get(key)
+        now = datetime.now(UTC)
+        new_streak = (existing.get("error_streak", 0) if existing else 0) + 1
+        if new_streak >= threshold:
+            status = "open"
+            retry_at = now + timedelta(seconds=max(open_retry_after_s, 1))
+            opened_at = (existing.get("opened_at", now)
+                         if existing and existing.get("status") == "open"
+                         else now)
+        else:
+            status = (existing.get("status", "closed") if existing else "closed")
+            retry_at = (existing.get("retry_at") if existing else None)
+            opened_at = (existing.get("opened_at") if existing else None)
+
+        self._circuits[key] = {
+            "status": status,
+            "error_streak": new_streak,
+            "success_streak": 0,
+            "last_error": last_error if last_error is not None
+                           else (existing.get("last_error") if existing else None),
+            "last_error_at": now,
+            "opened_at": opened_at,
+            "retry_at": retry_at,
+            "updated_at": now,
+        }
+        return self._circuits[key]

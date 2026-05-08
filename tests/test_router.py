@@ -95,6 +95,47 @@ async def test_concurrent_failures_increment_streak_atomically():
     assert circuit["error_streak"] == 5
 
 
+async def test_concurrent_failures_open_circuit_at_threshold():
+    """Codex audit HIGH #2 regression test:
+    5 concurrent failures with threshold=3 must leave status='open' AND
+    streak=5. Pre-fix this race could leave streak=5 with status='closed'.
+    """
+    import asyncio
+    r = router(error_streak_to_open=3)
+    await asyncio.gather(*[
+        r.record_outcome(
+            provider="groq", model="llama-3.3-70b-versatile",
+            success=False, status_code=503,
+            error_message=f"timeout #{i}",
+        ) for i in range(5)
+    ])
+    circuit = await r.state.get_circuit(
+        "groq", "llama-3.3-70b-versatile", "default",
+    )
+    assert circuit["error_streak"] == 5
+    assert circuit["status"] == "open", (
+        f"expected open with streak=5 >= threshold=3, got {circuit['status']}"
+    )
+    assert circuit["retry_at"] is not None
+
+
+async def test_indefinite_open_circuit_skips_in_guard():
+    """Codex audit HIGH #1 regression test:
+    A 401 sets retry_at=None. Pre-fix, guard() let traffic through because
+    the check was `retry_at and retry_at > now`. Now we must skip.
+    """
+    r = router()
+    await r.record_outcome(
+        provider="groq", model="llama-3.3-70b-versatile",
+        success=False, status_code=401, error_message="bad key",
+    )
+    d = await r.guard(provider="groq", model="llama-3.3-70b-versatile")
+    assert not d.allow
+    assert d.reason == "circuit_open_indefinite"
+    assert d.skip_kind == "circuit"
+    assert d.ttl_s is None  # caller must reset manually
+
+
 async def test_success_closes_open_circuit():
     r = router()
     retry_at = datetime.now(UTC) + timedelta(seconds=60)

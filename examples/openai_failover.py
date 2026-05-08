@@ -38,11 +38,8 @@ async def call_llm(provider: str, model: str, prompt: str) -> dict:
     )
 
 
-async def call_with_resilience(prompt: str) -> str:
-    r = router()
-    # Seed caps so the lib knows the quota windows
-    await r.seed_caps()
-
+async def call_with_resilience(r, prompt: str) -> str:
+    """Caller owns the router instance so state persists across calls."""
     for provider, model in [
         ("groq", "llama-3.3-70b-versatile"),
         ("cerebras", "qwen-3-235b-a22b-instruct-2507"),
@@ -74,12 +71,16 @@ async def call_with_resilience(prompt: str) -> str:
 
 
 async def main() -> None:
+    # One router instance for the whole session — that's how state persists.
+    r = router()
+    await r.seed_caps()
+
     print("First call — Groq exhausted, escalates to Cerebras:")
-    out = await call_with_resilience("Say hi.")
+    out = await call_with_resilience(r, "Say hi.")
     print(f"  RESULT: {out!r}")
     print()
     print("Second call — same router instance remembers Groq is exhausted:")
-    out = await call_with_resilience("Say hi again.")
+    out = await call_with_resilience(r, "Say hi again.")
     print(f"  RESULT: {out!r}")
 
 

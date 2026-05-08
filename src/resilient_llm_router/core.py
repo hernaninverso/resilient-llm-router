@@ -103,7 +103,12 @@ class Router:
         circuit = await self.state.get_circuit(provider, model, credential_alias)
         if circuit and circuit.get("status") == "open":
             retry_at = circuit.get("retry_at")
-            if retry_at and retry_at > now:
+            if retry_at is None:
+                # Indefinite open (e.g. 401/403) — must stay closed for traffic
+                # until manual reset. Codex audit HIGH #1.
+                return Decision(allow=False, reason="circuit_open_indefinite",
+                                ttl_s=None, skip_kind="circuit")
+            if retry_at > now:
                 ttl = int((retry_at - now).total_seconds())
                 return Decision(allow=False, reason="circuit_open",
                                 ttl_s=ttl, skip_kind="circuit")
@@ -225,20 +230,15 @@ class Router:
             )
             return
 
-        # 5xx / timeout / generic — increment circuit streak atomically.
-        circuit = await self.state.get_circuit(provider, model, credential_alias)
-        current = (circuit.get("error_streak", 0) if circuit else 0)
-        will_open = (current + 1) >= self.error_streak_to_open
-        retry_at = (datetime.now(UTC) + timedelta(seconds=self.open_retry_after_s)
-                    if will_open else None)
-        new_status = ("open" if will_open
-                      else (circuit.get("status", "closed") if circuit else "closed"))
-        await self.state.upsert_circuit(
+        # 5xx / timeout / generic — atomic record_circuit_failure (Codex HIGH #2).
+        # The backend decides status under its critical section; we cannot
+        # split the read-decide-write across two awaits because concurrent
+        # failures would race and leave streak>=threshold with status=closed.
+        await self.state.record_circuit_failure(
             provider=provider, model=model, credential_alias=credential_alias,
-            status=new_status, increment_error_streak=True,
-            success_streak=0,
+            threshold=self.error_streak_to_open,
+            open_retry_after_s=self.open_retry_after_s,
             last_error=(error_message or f"http_{status_code}")[:200],
-            retry_at=retry_at,
         )
 
     async def seed_caps(self, caps: dict[str, dict[str, dict[str, int]]] | None = None) -> None:

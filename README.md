@@ -26,7 +26,7 @@ single-state: t=0 fail, t=60 fail, ... t=86340 fail (1440 wasted), t=86401 OK
 
 ```bash
 # Phase 0 (alpha) — install from source
-pip install git+https://github.com/hernan/resilient-llm-router.git
+pip install git+https://github.com/eleata/resilient-llm-router.git
 
 # Phase 1 (post-validation) — pypi
 # pip install resilient-llm-router
@@ -37,8 +37,8 @@ pip install git+https://github.com/hernan/resilient-llm-router.git
 ```python
 from resilient_llm_router import router
 
-r = router()  # in-memory backend; 5 providers seeded from caps.toml
-await r.seed_caps()
+r = router()             # in-memory backend
+await r.seed_caps()      # explicit: load 5 providers from packaged caps.toml
 
 # Pre-call
 decision = await r.guard(
@@ -63,6 +63,12 @@ await r.record_outcome(
     tokens_in=usage.prompt_tokens, tokens_out=usage.completion_tokens,
 )
 ```
+
+> **Privacy note:** `error_message` is stored verbatim in `last_error` for
+> diagnostics. Provider error bodies sometimes contain prompt fragments,
+> request IDs, or partial keys. If your prompts include PII, redact
+> `error_message` before passing it. A configurable `store_error_body=False`
+> mode is on the Phase 1 roadmap.
 
 The router never blocks on I/O — the default backend is in-memory dict.
 For multi-process production, SQLite/Postgres backends are coming in
@@ -126,8 +132,8 @@ MIT. See [LICENSE](./LICENSE).
 
 ## Acknowledgements
 
-The 3-state pattern was first shipped in production inside `ai-engine`
-([commit dab40b2 + 5d23e54](https://github.com/...)) — extracted here
-as a standalone library after consensus review by 5 LLM advisors over 9
-rounds. Caps catalog cross-references
+The 3-state pattern was first shipped in production inside a private
+inference gateway, then extracted here as a standalone library after a
+9-round consensus review by 5 independent LLM advisors. Caps catalog
+cross-references
 [cheahjs/free-llm-api-resources](https://github.com/cheahjs/free-llm-api-resources).
