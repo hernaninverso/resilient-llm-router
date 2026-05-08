@@ -1,0 +1,54 @@
+# Default quota catalog — 5 forever-free providers (May 2026).
+#
+# Conservative numbers (worst-case observed in public docs). Provider rate
+# limits are best-effort; trust Retry-After headers > caps.toml when both are
+# available.
+#
+# Caps are per (provider, model). Format: <period>/<limit_type> = value
+# where period in {daily, monthly}, limit_type in {tokens, requests}.
+#
+# To add a provider, open a PR with a CODEOWNER for that provider entry.
+# Stale providers (90 days without owner activity) are archived.
+
+# --- Groq -------------------------------------------------------------------
+[providers.groq."llama-3.3-70b-versatile"]
+"daily/requests" = 1000
+"daily/tokens" = 6000000
+
+[providers.groq."llama-3.1-8b-instant"]
+"daily/requests" = 14400
+"daily/tokens" = 8640000
+
+# --- Cerebras ---------------------------------------------------------------
+[providers.cerebras."qwen-3-235b-a22b-instruct-2507"]
+"daily/requests" = 14400
+"daily/tokens" = 1000000
+
+[providers.cerebras."llama3.1-8b"]
+"daily/requests" = 14400
+"daily/tokens" = 1000000
+
+# --- Google Gemini AI Studio ------------------------------------------------
+[providers.gemini."gemini-2.0-flash"]
+"daily/requests" = 1500
+
+[providers.gemini."gemini-2.0-flash-lite"]
+"daily/requests" = 1500
+
+# --- NVIDIA NIM (build.nvidia.com, free tier) -------------------------------
+[providers.nvidia."meta/llama-3.3-70b-instruct"]
+"daily/requests" = 57600  # 40 RPM
+"daily/tokens" = 50000000
+
+# --- Mistral La Plateforme (Experiment tier) --------------------------------
+[providers.mistral."mistral-large-latest"]
+"monthly/tokens" = 1000000000
+
+[providers.mistral."mistral-small-latest"]
+"monthly/tokens" = 1000000000
+
+[providers.mistral."open-mistral-7b"]
+"monthly/tokens" = 1000000000
+
+[providers.mistral."codestral-latest"]
+"monthly/tokens" = 1000000000
