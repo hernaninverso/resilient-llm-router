@@ -172,6 +172,35 @@ parses `x-ratelimit-*` (Groq/OpenAI), `anthropic-ratelimit-*`, the
 5%, a soft block is set so the next `guard()` call skips that
 candidate before a 429 happens.
 
+## External validation
+
+The bug class this library addresses — circuit breakers conflating
+short-period rate-limit 429s with long-period quota-exhausted 429s —
+has been reported and confirmed in independent multi-provider routers:
+
+- **SmarterRouter** —
+  [issue #7](https://github.com/peva3/SmarterRouter/issues/7) (closed
+  2026-05-10). The owner shipped an inline fix that mirrors the
+  disambiguation pattern used here: response-body keyword detection
+  for `quota exceeded|out of credits|monthly limit`, plus a two-tier
+  circuit-breaker timeout (60s for rate-limit, 1h for quota,
+  configurable via `ROUTER_BACKEND_CIRCUIT_BREAKER_QUOTA_RESET_TIMEOUT`).
+- **OmniRoute** — issues
+  [#1767](https://github.com/cline/cline/issues/1767),
+  [#1768](https://github.com/cline/cline/issues/1768),
+  [#1804](https://github.com/cline/cline/issues/1804) (all closed).
+  Independent reproduction of the same loop: "429 'subscription quota
+  exceeded' retried every 3-5s indefinitely".
+
+Both projects fixed the issue inline rather than depending on this
+library, which is the predictable choice (one less dependency). The
+value of `resilient-llm-router` is for projects that prefer
+delegating the routing-guard to a small standalone component, or that
+need composite key state across `(provider, model, credential_alias)`
+with persistence across restarts. If you only need the body-keyword
+disambiguation, an inline fix in your own router is fine — the pattern
+matters more than the package.
+
 ## Status
 
 - 3 states (rate-limit / quota / circuit) with composite key
