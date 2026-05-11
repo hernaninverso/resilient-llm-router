@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .state import MemoryState, State
+from .provider_hints import resolve_use_upstream_429_hints
 
 # Default thresholds — overridable per Router instance.
 DEFAULT_ERROR_STREAK_TO_OPEN = 3
@@ -113,6 +114,10 @@ class Router:
     # last_error (e.g. "http_429" instead of full response body) so prompt
     # fragments / partial keys never enter persistent state.
     store_error_body: bool = True
+    # OmniRoute PR #2133 port: Router-level default for upstream 429 hint
+    # trust. Per-call `use_upstream_429_hints` on record_outcome() overrides.
+    # None = fall back to per-provider policy in provider_hints.py.
+    use_upstream_429_hints: bool | None = None  # Router-level
     quota_caps: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
 
     async def guard(
@@ -200,6 +205,7 @@ class Router:
         response_headers: dict[str, str] | None = None,
         tokens_in: int = 0,
         tokens_out: int = 0,
+        use_upstream_429_hints: bool | None = None,
     ) -> None:
         """Post-call state mutation.
 
@@ -233,11 +239,18 @@ class Router:
             await self._on_success(provider, model, credential_alias,
                                    tokens_in, tokens_out)
         else:
+            # Cascade: per-call > Router-level > per-provider default.
+            effective_hints = (
+                use_upstream_429_hints
+                if use_upstream_429_hints is not None
+                else self.use_upstream_429_hints
+            )
             await self._on_failure(
                 provider, model, credential_alias,
                 status_code=status_code,
                 error_message=error_message,
                 retry_after_seconds=retry_after_seconds,
+                use_upstream_429_hints=effective_hints,
             )
 
     async def _consume_headers(
@@ -294,6 +307,7 @@ class Router:
         self, provider: str, model: str, credential_alias: str,
         *, status_code: int | None, error_message: str | None,
         retry_after_seconds: int | None,
+        use_upstream_429_hints: bool | None = None,
     ) -> None:
         # audit MED #8: optionally redact error body before persistence.
         # Default ON for backwards compat; users with PII-bearing prompts
@@ -317,19 +331,28 @@ class Router:
             )
             return
 
-        # 429 — disambiguate.
+        # 429 — disambiguate. Per-provider toggle decides whether upstream
+        # 429 metadata (Retry-After, quota-keyword body) is trustworthy.
+        # Direct cloud providers default True; proxy/CLI/self-hosted default
+        # False. User override (per call) wins. See provider_hints.py.
         if status_code == 429:
-            if looks_like_quota_exhausted(error_message):
+            use_hints = resolve_use_upstream_429_hints(
+                provider, use_upstream_429_hints,
+            )
+            if use_hints and looks_like_quota_exhausted(error_message):
                 # audit MED #6: only mark the inferred period exhausted, not all.
                 period = infer_quota_period(error_message)
                 await self.state.mark_quota_exhausted(
                     provider, model, credential_alias, period=period,
                 )
                 return
-            # audit MED #4: cap rate-limit TTL. A Retry-After of 24h almost
-            # certainly means quota; we already missed the keyword detection,
-            # so cap to 1h and let the next failure re-evaluate.
-            ttl = min(retry_after_seconds or 60, self.rate_limit_ttl_cap_s)
+            # audit MED #4 + #2133 port: cap rate-limit TTL. When hints
+            # disabled, discard upstream Retry-After entirely (it may be
+            # fabricated by the proxy) and fall back to 60s.
+            if use_hints:
+                ttl = min(retry_after_seconds or 60, self.rate_limit_ttl_cap_s)
+            else:
+                ttl = 60
             ttl = max(1, ttl)
             await self.state.bump_rate_limit_block(
                 provider, model, "api_429", ttl, credential_alias,

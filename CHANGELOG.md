@@ -67,6 +67,28 @@ at 0.1.0; semver is enforced from 1.0.0 onwards.
 - adversarial pre-launch review applied: two HIGH and six MED bugs were caught and
   fixed. See SECURITY.md for known security-relevant trade-offs.
 
+## [0.2.0] — 2026-05-11
+
+### Added
+- `provider_hints` module: per-provider default policy for trusting upstream
+  429 metadata (`Retry-After`, quota-keyword body). Direct cloud providers
+  default `True`; reverse-proxy / CLI-backed / self-hosted providers default
+  `False`. Configurable per call via `use_upstream_429_hints: bool | None`
+  on `Router.record_outcome()`.
+- `Router.record_outcome(use_upstream_429_hints=...)` parameter. `None` falls
+  back to per-provider default; `True`/`False` is an explicit user override.
+- When the toggle resolves `False`: upstream `Retry-After` is discarded
+  (hard fallback 60s) and quota-keyword body matching is short-circuited,
+  preventing a malicious or buggy proxy from parking the candidate out for
+  hours via fabricated 429 metadata.
+
+### Rationale
+Ported from OmniRoute PR #2133 (merged into `release/v3.8.0` upstream on
+2026-05-10). Same 3-state PATCH semantics: True / False / None-unset, where
+None resolves to per-provider default at runtime. Backwards-compatible:
+existing callers that don't pass the parameter see identical behaviour on
+direct cloud providers.
+
 ## [0.1.0] — 2026-05-08
 
 ### Added

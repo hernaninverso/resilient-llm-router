@@ -13,4 +13,4 @@ become 0.
 from .core import Decision, Router, router
 
 __all__ = ["Decision", "Router", "router"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"
