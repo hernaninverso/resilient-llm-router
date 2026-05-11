@@ -5,7 +5,7 @@ This is an alpha library. Contributions are welcome and read in good faith.
 ## Quick path
 
 ```bash
-git clone https://github.com/eleata/resilient-llm-router.git
+git clone https://github.com/hernaninverso/resilient-llm-router.git
 cd resilient-llm-router
 python3.11 -m venv .venv && source .venv/bin/activate
 pip install -e ".[test,sqlite]"

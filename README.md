@@ -14,7 +14,7 @@ provider right now?" and "what should I learn from the response?".
 
 ```bash
 # Source install (alpha; no PyPI release yet)
-pip install git+https://github.com/eleata/resilient-llm-router.git
+pip install git+https://github.com/hernaninverso/resilient-llm-router.git
 
 # Optional backends
 pip install 'resilient-llm-router[sqlite]   @ git+...'  # single-host persistent

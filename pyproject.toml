@@ -29,9 +29,9 @@ postgres = ["asyncpg>=0.29"]
 all = ["aiosqlite>=0.19", "asyncpg>=0.29"]
 
 [project.urls]
-Homepage = "https://github.com/eleata/resilient-llm-router"
-Issues = "https://github.com/eleata/resilient-llm-router/issues"
-Repository = "https://github.com/eleata/resilient-llm-router"
+Homepage = "https://github.com/hernaninverso/resilient-llm-router"
+Issues = "https://github.com/hernaninverso/resilient-llm-router/issues"
+Repository = "https://github.com/hernaninverso/resilient-llm-router"
 
 [tool.setuptools.packages.find]
 where = ["src"]

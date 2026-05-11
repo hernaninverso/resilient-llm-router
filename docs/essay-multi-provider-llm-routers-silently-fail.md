@@ -188,7 +188,7 @@ adopt it.
 
 ## Repo
 
-- Code: <https://github.com/eleata/resilient-llm-router>
+- Code: <https://github.com/hernaninverso/resilient-llm-router>
 - Persistence demo (no deps, no API keys): `python examples/persistence_demo.py`
 - Caps catalog (5 providers seeded): `src/resilient_llm_router/caps.toml`
 
